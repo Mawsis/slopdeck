@@ -785,9 +785,7 @@
     queueBadgeEl.textContent = render.queueBadge
     approvalActions.classList.toggle('hidden', !render.showActions)
     questionOptions.classList.toggle('hidden', render.showActions)
-    // A held frame carries no content: the answer's POST is in flight and the
-    // last painted frame stays exactly as it is, so the card never blanks.
-    if (!render.hold) paintCardBody(render)
+    paintCardBody(render)
     if (render.cardChanged) {
       shownPromptId = render.promptId
       // A hold begun on the previous card must not keep charging over this
@@ -838,8 +836,13 @@
   // question card puts in place of the Allow/Deny rail. Everything painted here
   // is untrusted input — textContent only, never markup.
   function paintCardBody(render) {
-    approvalPayload.textContent = render.payload
-    if (render.showActions) {
+    // A held frame carries no content of its own (`payload` null): today that
+    // paints empty, exactly as before. Holding the last frame instead is #63's
+    // change — `render.hold` is the seam it will act on.
+    approvalPayload.textContent = render.payload ?? ''
+    // The Allow/Deny rail owns a permission card, so it has no option list; a
+    // held frame has no content to offer either — both clear it outright.
+    if (render.showActions || render.hold) {
       questionOptions.replaceChildren()
       return
     }
@@ -886,10 +889,9 @@
     // acts on `draftValid`, so a tap against a swapped card still lands exactly
     // as it did before; binding the answer to its prompt is #62's change.
     const render = cardRender(prompts, questionDraft, shownPromptId)
-    if (render.card === null || render.card.kind !== 'question') return
-    const questions = render.card.questions
-    questionDraft = reduceQuestionDraft(questions, questionDraft, action)
-    const complete = draftAnswers(questions, questionDraft)
+    if (render.kind !== 'question') return
+    questionDraft = reduceQuestionDraft(render.questions, questionDraft, action)
+    const complete = draftAnswers(render.questions, questionDraft)
     if (complete !== null) {
       answerCurrentQuestion({ answers: complete })
       return

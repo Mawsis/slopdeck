@@ -330,7 +330,12 @@ describe('PWA shell', () => {
     // Rendering must step through card.questions via the draft reducer — the
     // old code read a flat card.question/card.options that never existed on
     // the card, so the takeover rendered blank. Guard that regression.
-    expect(html).toContain('card.questions')
+    // The list now reaches the document through the shared projection
+    // (render.questions) rather than off the raw card, but it is still a list
+    // stepped through by the draft reducer — never a flat single-question field.
+    expect(html).toContain('render.questions')
+    expect(html).not.toMatch(/\bcard\.question\b/)
+    expect(html).not.toMatch(/\bcard\.options\b/)
     expect(html).toContain('reduceQuestionDraft')
     expect(html).toContain('draftAnswers')
     expect(html).toContain('questionDraft')

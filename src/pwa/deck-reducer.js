@@ -527,19 +527,22 @@ export function queueBadge(prompts) {
  *   choice on a question card, and whether the draft currently holds it.
  * @typedef {{ label: string, disabled: boolean }} CardConfirm the multiSelect
  *   commit button — a set of taps is not an answer until it is confirmed.
- * @typedef {{ visible: boolean, hold: boolean, card: PendingPrompt | null,
+ * @typedef {{ visible: boolean, hold: boolean,
  *   promptId: string | null, kind: 'permission' | 'question' | null,
  *   cardChanged: boolean, draftValid: boolean, heading: string,
  *   attribution: string, queueBadge: string, payload: string | null,
  *   showActions: boolean, options: readonly CardOption[],
- *   confirm: CardConfirm | null, risk: 'high' | 'routine' }} CardRender
+ *   confirm: CardConfirm | null, risk: 'high' | 'routine',
+ *   questions: readonly QuestionSpec[] }} CardRender the whole card as data.
+ *   The raw PendingPrompt is deliberately absent: a renderer that could reach
+ *   back into it would be free to re-derive the decision this replaces. Only
+ *   `questions` crosses, because answering feeds them to the draft reducer.
  */
 /** An empty takeover: nothing held, so nothing to show and nothing to carry.
  * @type {CardRender} */
 const EMPTY_CARD_RENDER = Object.freeze({
   visible: false,
   hold: false,
-  card: null,
   promptId: null,
   kind: null,
   // No card is shown, so no hold and no draft can belong to one — a carried
@@ -554,6 +557,7 @@ const EMPTY_CARD_RENDER = Object.freeze({
   options: Object.freeze([]),
   confirm: null,
   risk: /** @type {const} */ ('routine'),
+  questions: Object.freeze([]),
 })
 
 /** How much of a session id the attribution shows — enough to tell two prompts
@@ -561,8 +565,8 @@ const EMPTY_CARD_RENDER = Object.freeze({
 const SESSION_LABEL_LENGTH = 8
 
 /**
- * The whole Held Prompt card as one decision: what the takeover displays, and
- * whether the in-progress draft still belongs to the card being displayed.
+ * The whole Held Prompt card as one decision: what the D16 takeover displays,
+ * and whether the in-progress draft still belongs to the card being displayed.
  *
  * The visible card is always the head of the FIFO queue, so the terminal
  * blocked longest is answered first. Three properties are load-bearing beyond
@@ -597,7 +601,6 @@ export function cardRender(prompts, draft, shownPromptId) {
       : `${card.title} · ${card.sessionId.slice(0, SESSION_LABEL_LENGTH)}`
   const base = {
     visible: true,
-    card,
     promptId: card.promptId,
     cardChanged,
     attribution,
@@ -616,26 +619,35 @@ export function cardRender(prompts, draft, shownPromptId) {
       // Command text is untrusted input; it is carried as data and only ever
       // reaches the DOM through textContent.
       payload: card.detail,
+      // D15: a permission settles through the Allow/Deny rail, and the tier
+      // rides along so the hold can scale to it (allowHoldMs).
       showActions: true,
       options: Object.freeze([]),
       confirm: null,
       risk: card.risk,
+      // A permission card holds no questions — nothing here feeds the draft.
+      questions: Object.freeze([]),
     }
   }
 
   // A draft belongs to the card it was composed against, and only that one.
   const draftValid = !cardChanged
-  const questions = card.questions
+  // reducePrompts normalizes every card it builds, but this is an exported
+  // boundary — a card from anywhere else is not trusted to carry a real list.
+  const questions = Array.isArray(card.questions) ? card.questions : []
   const spec = questions[draft.step]
   const questionBase = {
     ...base,
     kind: /** @type {const} */ ('question'),
     draftValid,
     heading: '? QUESTION',
-    // Answering a question is a single tap — the Allow/Deny rail is replaced
-    // by the choice list, so the destructive-hold affordance never appears.
+    // D3's AskUserQuestion card: answering is a single tap because nothing
+    // destructive rides on it, so the D15 hold-to-Allow rail is replaced by
+    // the choice list rather than shown alongside it.
     showActions: false,
     risk: /** @type {const} */ ('routine'),
+    // The normalized list, carried so answering never re-reads the raw card.
+    questions,
   }
 
   if (spec === undefined) {
@@ -659,12 +671,16 @@ export function cardRender(prompts, draft, shownPromptId) {
     ...questionBase,
     hold: false,
     payload: `${progress}${label}`,
-    options: spec.options.map((choice) => ({
-      // Only a multiSelect step shows a set in progress; a single-select tap
-      // commits immediately, so nothing is ever pressed-but-uncommitted.
-      choice,
-      selected: spec.multiSelect && draft.selected.includes(choice),
-    })),
+    options: Object.freeze(
+      (Array.isArray(spec.options) ? spec.options : []).map(
+        /** @param {string} choice */ (choice) => ({
+          // Only a multiSelect step shows a set in progress; a single-select
+          // tap commits immediately, so nothing is pressed-but-uncommitted.
+          choice,
+          selected: spec.multiSelect && draft.selected.includes(choice),
+        }),
+      ),
+    ),
     confirm: spec.multiSelect
       ? {
           label: draft.selected.length > 0 ? `CONFIRM (${draft.selected.length})` : 'CONFIRM',

@@ -49,8 +49,9 @@ describe('card render decision', () => {
     const render = cardRender(initialPrompts, initialQuestionDraft, null)
 
     expect(render.visible).toBe(false)
-    expect(render.card).toBeNull()
+    expect(render.kind).toBeNull()
     expect(render.promptId).toBeNull()
+    expect(render.questions).toEqual([])
     // Nothing is shown, so nothing carried over from a previous card can be
     // mistaken for still-current — a hold or draft belongs to no card here.
     expect(render.cardChanged).toBe(false)
@@ -261,11 +262,26 @@ describe('the served deck document renders over the shared decision', () => {
     expect(html).toMatch(/import\s*\{[\s\S]*?\bcardRender\b[\s\S]*?\}\s*from\s*'\/deck-reducer\.js'/)
   })
 
+  it('still blanks a held frame — holding the last frame is #63, not this refactor', async () => {
+    const { app } = buildApp()
+
+    const html = await (await app.request('/')).text()
+
+    // `hold` is the seam #63 will act on, but the painter must behave exactly
+    // as it did before: a null payload paints empty and the options clear.
+    // Pinning this keeps the prefactor honest about fixing nothing yet.
+    expect(html).toMatch(/approvalPayload\.textContent = render\.payload \?\? ''/)
+    expect(html).toMatch(/if \(render\.showActions \|\| render\.hold\) \{\s*questionOptions\.replaceChildren\(\)/)
+  })
+
   it('reimplements none of the decision in the DOM layer', async () => {
     const { app } = buildApp()
 
     const html = await (await app.request('/')).text()
 
+    // Anchor first: a renamed or deleted renderApproval must fail here rather
+    // than let the absence assertions below pass over an empty slice.
+    expect(html).toContain('function renderApproval')
     // The card's script section only paints what cardRender returned; the
     // string composition, step lookup, and change detection all moved out.
     const script = html.slice(html.indexOf('function renderApproval'))
