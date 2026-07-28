@@ -247,7 +247,7 @@ describe('PWA shell', () => {
     expect((await app.request('/brand/..%2Findex.html')).status).toBe(404)
   })
 
-  it('serves a service worker that shows pushes only when no deck window is visible', async () => {
+  it('serves a service worker that only registers, carrying no notification surface', async () => {
     const { app } = buildApp()
 
     const response = await app.request('/sw.js')
@@ -255,11 +255,12 @@ describe('PWA shell', () => {
     expect(response.status).toBe(200)
     expect(response.headers.get('content-type')).toContain('javascript')
     const sw = await response.text()
-    expect(sw).toContain("addEventListener('push'")
-    // Delivery-time visibility check: a visible deck flashes in-page instead.
-    expect(sw).toContain('visibilityState')
-    expect(sw).toContain('showNotification')
-    expect(sw).toContain("addEventListener('notificationclick'")
+    // Registration lifecycle only — nothing more (#57).
+    expect(sw).toContain("addEventListener('install'")
+    expect(sw).toContain("addEventListener('activate'")
+    expect(sw).not.toContain("addEventListener('push'")
+    expect(sw).not.toContain('showNotification')
+    expect(sw).not.toContain('notificationclick')
   })
 
   it('renders the approval card as a takeover: prompt events reduce, payload in a real monospace, three actions', async () => {
@@ -411,17 +412,16 @@ describe('PWA shell', () => {
     expect(html).toMatch(/approve-ask'\)\s*\.addEventListener\('click'/)
   })
 
-  it('service worker renders a permission push distinctly — its own tag, never collapsed into a done alert', async () => {
+  it('renders a held permission entirely on the deck — no notification channel remains (#57)', async () => {
     const { app } = buildApp()
 
     const sw = await (await app.request('/sw.js')).text()
 
-    // A permission prompt blocks a session — it must not overwrite, nor be
-    // overwritten by, a routine done notification.
-    expect(sw).toContain("kind === 'permission'")
-    expect(sw).toContain('slopdeck-permission')
-    expect(sw).toContain('slopdeck-done')
-    expect(sw).toContain('PERMISSION')
+    // A prompt blocks a session, so it takes over the deck screen. The
+    // off-deck notification that used to accompany it is gone with the push
+    // subsystem — a phone nobody is looking at is now deliberately silent.
+    expect(sw).not.toContain('permission')
+    expect(sw).not.toContain('slopdeck-done')
   })
 
   it('exposes a one-tap Pause (D5): posts to /api/pause, listens for mode events, paints the paused accent from the reducer view', async () => {
@@ -544,7 +544,7 @@ describe('PWA shell', () => {
     expect(html).not.toContain('reduceTicker')
   })
 
-  it('alerts through the shared reducer: in-page flash + vibration, push subscription re-registered on connect', async () => {
+  it('alerts through the shared reducer: in-page flash + vibration, with no push channel behind it', async () => {
     const { app } = buildApp()
 
     const html = await (await app.request('/')).text()
@@ -556,10 +556,12 @@ describe('PWA shell', () => {
     expect(html).toContain('now: receiptNow')
     expect(html).toContain('navigator.vibrate')
     expect(html).toContain('alert-flash')
-    // Threshold and VAPID key come from the gateway, not page constants.
+    // The threshold comes from the gateway, not page constants.
     expect(html).toContain('/api/deck-config')
-    // Subscriptions are held in gateway memory — every connect re-registers.
-    expect(html).toContain('/api/push/subscriptions')
+    // The service worker still registers — it makes the deck installable —
+    // but nothing on the page ever subscribes to push (#57).
     expect(html).toContain('serviceWorker')
+    expect(html).not.toContain('/api/push/subscriptions')
+    expect(html).not.toContain('pushManager')
   })
 })

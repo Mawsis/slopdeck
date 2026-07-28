@@ -1,11 +1,6 @@
-import { describe, expect, it, vi } from 'vitest'
-import type { AlertsConfig } from '../src/gateway/app.ts'
+import { describe, expect, it } from 'vitest'
+import { completionAlert, initialDeckState, reduceDeck } from '../src/pwa/deck-reducer.js'
 import { buildApp, DECK_TOKEN, HOOK_TOKEN } from './helpers.ts'
-
-const subscription = {
-  endpoint: 'https://push.example.com/sub/1',
-  keys: { p256dh: 'p256dh-key', auth: 'auth-key' },
-}
 
 function post(app: ReturnType<typeof buildApp>['app'], path: string, token: string | undefined, body: unknown) {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' }
@@ -21,14 +16,11 @@ function hookPayload(hookEventName: 'UserPromptSubmit' | 'Stop') {
   }
 }
 
-/** An app on a controllable clock with a recording push sender. */
-function buildAlertingApp(alerts: AlertsConfig = {}) {
-  const sendPush = vi.fn<(subscription: unknown, payload: string) => Promise<void>>(() =>
-    Promise.resolve(),
-  )
+/** An app on a controllable clock. */
+function buildAppOnClock(alerts: { thresholdMs?: number } = {}) {
   const clock = { now: 100_000 }
-  const { app } = buildApp({ now: () => clock.now, alerts: { sendPush, ...alerts } })
-  return { app, sendPush, clock }
+  const { app } = buildApp({ now: () => clock.now, alerts })
+  return { app, clock }
 }
 
 async function runTurn(
@@ -41,51 +33,47 @@ async function runTurn(
   await post(app, '/api/events', HOOK_TOKEN, hookPayload('Stop'))
 }
 
-describe('completion push alerts', () => {
-  it('pushes a threshold-crossing stop to a registered subscription, payload carrying the session title', async () => {
-    const { app, sendPush, clock } = buildAlertingApp()
+/**
+ * The on-deck alert is the ONLY alert channel (#57): the gateway sends no
+ * notification anywhere. What survives is the pure reducer the deck runs to
+ * decide whether a completed turn earns a boundary flash and a haptic tap.
+ */
+describe('on-deck completion alerts', () => {
+  /** Replays a turn through the reducer exactly as the deck page does. */
+  function alertForTurn(durationMs: number, options: { thresholdMs?: number } = {}) {
+    const start = 100_000
+    const state = reduceDeck(initialDeckState, {
+      type: 'prompt',
+      sessionId: 'sess-42',
+      title: 'my-app',
+      at: start,
+    })
+    const stop = {
+      type: 'stop' as const,
+      sessionId: 'sess-42',
+      title: 'my-app',
+      at: start + durationMs,
+    }
+    return completionAlert(state, stop, options)
+  }
 
-    const registered = await post(app, '/api/push/subscriptions', DECK_TOKEN, subscription)
-    await runTurn(app, clock, 60_000)
+  it('fires for a turn at or past the threshold, carrying the session title and elapsed time', () => {
+    const alert = alertForTurn(60_000)
 
-    expect(registered.status).toBe(201)
-    expect(sendPush).toHaveBeenCalledTimes(1)
-    const [sent, payload] = sendPush.mock.calls[0]!
-    expect(sent).toEqual(subscription)
-    expect(JSON.parse(payload)).toMatchObject({ title: 'my-app' })
+    expect(alert).not.toBeNull()
+    expect(alert).toMatchObject({ title: 'my-app', elapsedMs: 60_000 })
   })
 
-  it('stays silent for a sub-threshold turn — no push on any channel', async () => {
-    const { app, sendPush, clock } = buildAlertingApp()
-
-    await post(app, '/api/push/subscriptions', DECK_TOKEN, subscription)
-    await runTurn(app, clock, 10_000)
-
-    expect(sendPush).not.toHaveBeenCalled()
+  it('stays silent for a sub-threshold turn — a short chat turn is not news', () => {
+    expect(alertForTurn(10_000)).toBeNull()
   })
 
-  it('honors a configured threshold', async () => {
-    const { app, sendPush, clock } = buildAlertingApp({ thresholdMs: 5_000 })
-
-    await post(app, '/api/push/subscriptions', DECK_TOKEN, subscription)
-    await runTurn(app, clock, 10_000)
-
-    expect(sendPush).toHaveBeenCalledTimes(1)
+  it('honors a configured threshold', () => {
+    expect(alertForTurn(10_000, { thresholdMs: 5_000 })).not.toBeNull()
   })
 
-  it('treats re-registration on reconnect as idempotent — one device, one push', async () => {
-    const { app, sendPush, clock } = buildAlertingApp()
-
-    await post(app, '/api/push/subscriptions', DECK_TOKEN, subscription)
-    await post(app, '/api/push/subscriptions', DECK_TOKEN, subscription)
-    await runTurn(app, clock, 60_000)
-
-    expect(sendPush).toHaveBeenCalledTimes(1)
-  })
-
-  it('accepts a threshold-crossing stop without a push sender — push disabled, ingest unaffected', async () => {
-    const clock = { now: 100_000 }
-    const { app } = buildApp({ now: () => clock.now })
+  it('ingests a threshold-crossing stop without any notification machinery', async () => {
+    const { app, clock } = buildAppOnClock()
 
     await post(app, '/api/events', HOOK_TOKEN, hookPayload('UserPromptSubmit'))
     clock.now += 60_000
@@ -93,73 +81,70 @@ describe('completion push alerts', () => {
 
     expect(response.status).toBe(202)
   })
+})
 
-  it('prunes a subscription the push service reports gone, keeps one that failed transiently', async () => {
-    const { app, sendPush, clock } = buildAlertingApp()
-    const gone = { endpoint: 'https://push.example.com/gone', keys: subscription.keys }
-    sendPush.mockImplementation((sent) =>
-      (sent as typeof gone).endpoint === gone.endpoint
-        ? Promise.reject(Object.assign(new Error('Gone'), { statusCode: 410 }))
-        : Promise.reject(new Error('socket hang up')),
-    )
+/**
+ * #57 removed the Web Push subsystem outright — a single process-global
+ * registry leaked one workspace's completion titles to every paired deck on
+ * the gateway. With no registry there is nothing left to leak through.
+ */
+describe('push subsystem removal', () => {
+  it('no longer exposes a push subscription endpoint', async () => {
+    const { app } = buildApp()
 
-    await post(app, '/api/push/subscriptions', DECK_TOKEN, subscription)
-    await post(app, '/api/push/subscriptions', DECK_TOKEN, gone)
-    await runTurn(app, clock, 60_000)
-    // The prune happens in a rejection handler — let microtasks settle.
-    await new Promise((resolve) => setTimeout(resolve, 0))
+    const response = await app.request('/api/push/subscriptions', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${DECK_TOKEN}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        endpoint: 'https://push.example.com/sub/1',
+        keys: { p256dh: 'p256dh-key', auth: 'auth-key' },
+      }),
+    })
 
-    sendPush.mockClear()
-    sendPush.mockImplementation(() => Promise.resolve())
-    await runTurn(app, clock, 60_000)
-
-    expect(sendPush).toHaveBeenCalledTimes(1)
-    expect(sendPush.mock.calls[0]![0]).toEqual(subscription)
+    expect(response.status).toBe(404)
   })
 
-  it('caps the registry — the longest-silent endpoint is evicted, not the reconnecting one', async () => {
-    const { app, sendPush, clock } = buildAlertingApp()
-    const endpoints = Array.from({ length: 9 }, (_, i) => `https://push.example.com/sub/${i}`)
+  it('serves a service worker with no push or notification-click handler', async () => {
+    const { app } = buildApp()
 
-    for (const endpoint of endpoints) {
-      await post(app, '/api/push/subscriptions', DECK_TOKEN, { endpoint, keys: subscription.keys })
-    }
-    await runTurn(app, clock, 60_000)
+    const sw = await (await app.request('/sw.js')).text()
 
-    expect(sendPush).toHaveBeenCalledTimes(8)
-    const sentEndpoints = sendPush.mock.calls.map((call) => (call[0] as { endpoint: string }).endpoint)
-    expect(sentEndpoints).not.toContain(endpoints[0])
+    expect(sw).not.toContain("addEventListener('push'")
+    expect(sw).not.toContain('showNotification')
+    expect(sw).not.toContain('notificationclick')
+  })
+
+  it('serves a deck page that never subscribes to push', async () => {
+    const { app } = buildApp()
+
+    const html = await (await app.request('/')).text()
+
+    expect(html).not.toContain('/api/push/subscriptions')
+    expect(html).not.toContain('pushManager')
+    expect(html).not.toContain('vapid')
   })
 })
 
 describe('deck config endpoint', () => {
-  it('tells the deck its alert threshold and the VAPID public key', async () => {
-    const { app } = buildAlertingApp({ thresholdMs: 30_000, vapidPublicKey: 'vapid-pub' })
+  it('tells the deck its alert threshold and pause state, with no push key', async () => {
+    const { app } = buildAppOnClock({ thresholdMs: 30_000 })
 
     const response = await app.request('/api/deck-config', {
       headers: { Authorization: `Bearer ${DECK_TOKEN}` },
     })
 
     expect(response.status).toBe(200)
-    expect(await response.json()).toEqual({
-      alertThresholdMs: 30_000,
-      vapidPublicKey: 'vapid-pub',
-      paused: false,
-    })
+    expect(await response.json()).toEqual({ alertThresholdMs: 30_000, paused: false })
   })
 
-  it('reports push unavailable with a null key, and defaults the threshold to 45s', async () => {
+  it('defaults the threshold to 45s', async () => {
     const { app } = buildApp()
 
     const response = await app.request('/api/deck-config', {
       headers: { Authorization: `Bearer ${DECK_TOKEN}` },
     })
 
-    expect(await response.json()).toEqual({
-      alertThresholdMs: 45_000,
-      vapidPublicKey: null,
-      paused: false,
-    })
+    expect(await response.json()).toEqual({ alertThresholdMs: 45_000, paused: false })
   })
 
   it('is deck-scoped — the hook token is refused', async () => {
@@ -170,34 +155,5 @@ describe('deck config endpoint', () => {
     })
 
     expect(response.status).toBe(403)
-  })
-})
-
-describe('push subscription endpoint', () => {
-  it('rejects the hook token — wrong scope — and a missing token', async () => {
-    const { app } = buildAlertingApp()
-
-    expect((await post(app, '/api/push/subscriptions', HOOK_TOKEN, subscription)).status).toBe(403)
-    expect((await post(app, '/api/push/subscriptions', undefined, subscription)).status).toBe(401)
-  })
-
-  it('rejects a body that is not a Web Push subscription', async () => {
-    const { app } = buildAlertingApp()
-
-    for (const bad of [null, {}, { endpoint: 'https://x' }, { endpoint: '', keys: subscription.keys }, { endpoint: 'https://x', keys: { p256dh: 'k' } }]) {
-      expect((await post(app, '/api/push/subscriptions', DECK_TOKEN, bad)).status).toBe(400)
-    }
-  })
-
-  it('rejects a non-https endpoint — push services are https-only; anything else is an SSRF target', async () => {
-    const { app } = buildAlertingApp()
-
-    for (const endpoint of ['http://internal.host/steal', 'file:///etc/passwd', 'not a url']) {
-      const response = await post(app, '/api/push/subscriptions', DECK_TOKEN, {
-        endpoint,
-        keys: subscription.keys,
-      })
-      expect(response.status).toBe(400)
-    }
   })
 })

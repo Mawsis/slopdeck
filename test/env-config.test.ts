@@ -118,35 +118,25 @@ describe('env config', () => {
     })
   })
 
-  it('runs without VAPID keys — push disabled, deck alerts still work', () => {
-    expect(loadConfigFromEnv(validEnv).vapid).toBeUndefined()
-  })
-
-  it('loads the VAPID trio when fully configured', () => {
-    const config = loadConfigFromEnv({
+  it('ignores stale VAPID vars entirely — the push subsystem is gone (#57)', () => {
+    // A self-hoster upgrading in place still has the trio in their .env. The
+    // removed loader threw on a partial trio, so "ignored" has to mean loading
+    // to exactly the same config as if they were never set — not just dropping
+    // the field.
+    const withStaleVapid = loadConfigFromEnv({
       ...validEnv,
       SLOPDECK_VAPID_PUBLIC_KEY: 'pub-key',
       SLOPDECK_VAPID_PRIVATE_KEY: 'priv-key',
       SLOPDECK_VAPID_SUBJECT: 'mailto:owner@example.com',
     })
 
-    expect(config.vapid).toEqual({
-      publicKey: 'pub-key',
-      privateKey: 'priv-key',
-      subject: 'mailto:owner@example.com',
-    })
+    expect(withStaleVapid).toEqual(loadConfigFromEnv(validEnv))
+    expect(withStaleVapid).not.toHaveProperty('vapid')
   })
 
-  it('fails fast on a partial VAPID trio, naming what is missing', () => {
+  it('boots on a partial VAPID trio, which used to be a fatal misconfiguration (#57)', () => {
     expect(() =>
       loadConfigFromEnv({ ...validEnv, SLOPDECK_VAPID_PUBLIC_KEY: 'pub-key' }),
-    ).toThrow(/SLOPDECK_VAPID_PRIVATE_KEY/)
-    expect(() =>
-      loadConfigFromEnv({
-        ...validEnv,
-        SLOPDECK_VAPID_PUBLIC_KEY: 'pub-key',
-        SLOPDECK_VAPID_PRIVATE_KEY: 'priv-key',
-      }),
-    ).toThrow(/SLOPDECK_VAPID_SUBJECT/)
+    ).not.toThrow()
   })
 })

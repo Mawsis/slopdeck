@@ -1,12 +1,6 @@
 import { DEFAULT_ALERT_THRESHOLD_MS } from '../pwa/deck-reducer.js'
 import { DEFAULT_QUESTION_TIMEOUT_MS } from './question-routes.ts'
 
-export type VapidConfig = {
-  readonly publicKey: string
-  readonly privateKey: string
-  readonly subject: string
-}
-
 export type HostedMintConfig = {
   readonly rateLimit: { readonly max: number; readonly windowMs: number }
   /** Inactivity window after which an unclaimed anonymous workspace is swept. */
@@ -24,8 +18,6 @@ export type GatewayConfig = {
   readonly port: number
   readonly alertThresholdMs: number
   readonly questionTimeoutMs: number
-  /** Absent → Web Push disabled; in-page alerts are unaffected. */
-  readonly vapid: VapidConfig | undefined
   /** Absent → hosted (public) mint disabled; only local mint and any seeded workspace. */
   readonly hostedMint: HostedMintConfig | undefined
   /** The ungated `/api/mint/local` route; off unless the local install opts in. */
@@ -58,14 +50,6 @@ function loadHostedMint(env: Record<string, string | undefined>): HostedMintConf
 
 const DEFAULT_PORT = 8484
 
-function requireVar(env: Record<string, string | undefined>, name: string): string {
-  const value = env[name]
-  if (value === undefined || value === '') {
-    throw new Error(`missing required environment variable ${name}`)
-  }
-  return value
-}
-
 function loadMillisVar(
   env: Record<string, string | undefined>,
   name: string,
@@ -78,26 +62,6 @@ function loadMillisVar(
     throw new Error(`${name} must be a positive integer of milliseconds, got ${raw}`)
   }
   return millis
-}
-
-/** All-or-nothing: a partial trio is a misconfiguration, not "push disabled". */
-function loadVapid(env: Record<string, string | undefined>): VapidConfig | undefined {
-  const names = [
-    'SLOPDECK_VAPID_PUBLIC_KEY',
-    'SLOPDECK_VAPID_PRIVATE_KEY',
-    'SLOPDECK_VAPID_SUBJECT',
-  ] as const
-  const present = names.filter((name) => env[name] !== undefined && env[name] !== '')
-  if (present.length === 0) return undefined
-  if (present.length < names.length) {
-    const missing = names.filter((name) => !present.includes(name))
-    throw new Error(`incomplete VAPID configuration — missing ${missing.join(', ')}`)
-  }
-  return {
-    publicKey: requireVar(env, 'SLOPDECK_VAPID_PUBLIC_KEY'),
-    privateKey: requireVar(env, 'SLOPDECK_VAPID_PRIVATE_KEY'),
-    subject: requireVar(env, 'SLOPDECK_VAPID_SUBJECT'),
-  }
 }
 
 export function loadConfigFromEnv(env: Record<string, string | undefined>): GatewayConfig {
@@ -134,7 +98,6 @@ export function loadConfigFromEnv(env: Record<string, string | undefined>): Gate
     port,
     alertThresholdMs: loadMillisVar(env, 'SLOPDECK_ALERT_THRESHOLD_MS', DEFAULT_ALERT_THRESHOLD_MS),
     questionTimeoutMs: loadMillisVar(env, 'SLOPDECK_QUESTION_TIMEOUT_MS', DEFAULT_QUESTION_TIMEOUT_MS),
-    vapid: loadVapid(env),
     hostedMint: loadHostedMint(env),
     localMint: env.SLOPDECK_LOCAL_MINT === '1' || env.SLOPDECK_LOCAL_MINT === 'true',
     dbPath: env.SLOPDECK_DB_PATH === undefined || env.SLOPDECK_DB_PATH === '' ? undefined : env.SLOPDECK_DB_PATH,

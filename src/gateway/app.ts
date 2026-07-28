@@ -8,13 +8,10 @@ import type { DeckEvent } from './events.ts'
 import { registerMintRoutes, type MintConfig } from './mint-routes.ts'
 import { registerPermissionRoutes } from './permission-routes.ts'
 import { DEFAULT_QUESTION_TIMEOUT_MS, registerQuestionRoutes } from './question-routes.ts'
-import { createPushRegistry, type PushSender, type PushSubscriptionJson } from './push-registry.ts'
 import { loadBrandAssets, loadDeckReducerJs, loadPwaHtml, loadServiceWorkerJs } from './static.ts'
 import { clampDetail, extractToolDetail } from './tool-detail.ts'
 import { createWorkspaceRuntime, type WorkspaceRuntime } from './workspace-runtime.ts'
 import type { WorkspaceStore } from './workspace-store.ts'
-
-export type { PushSender, PushSubscriptionJson } from './push-registry.ts'
 
 /** Every route is workspace-scoped: auth stashes the resolved id, handlers read it. */
 export type AppEnv = { Variables: WorkspaceVariables }
@@ -22,11 +19,15 @@ export type AppEnv = { Variables: WorkspaceVariables }
 /** How a handler reaches the caller's isolated state — lazily built, cached by id. */
 export type RuntimeFor = (workspaceId: string) => WorkspaceRuntime
 
+/**
+ * The deck's completion alert is entirely on-device: the gateway only decides
+ * how long a turn must run to earn one. There is no server-side notification
+ * channel — the Web Push subsystem was removed in #57 because its single
+ * process-global registry delivered one workspace's alerts, carrying its
+ * project name, to every paired deck on the gateway.
+ */
 export type AlertsConfig = {
   readonly thresholdMs?: number
-  readonly vapidPublicKey?: string
-  /** Absent → Web Push disabled; the deck's in-page alerts are unaffected. */
-  readonly sendPush?: PushSender
 }
 
 export type AppConfig = {
@@ -75,27 +76,6 @@ function parseLastEventId(header: string | undefined): number {
   return Number.isSafeInteger(id) && id >= 0 ? id : Infinity
 }
 
-/** Push service endpoints are always https; anything else is an SSRF target. */
-function isHttpsUrl(value: string): boolean {
-  try {
-    return new URL(value).protocol === 'https:'
-  } catch {
-    return false
-  }
-}
-
-function parsePushSubscription(body: unknown): PushSubscriptionJson | undefined {
-  if (typeof body !== 'object' || body === null) return undefined
-  const record = body as Record<string, unknown>
-  if (typeof record.endpoint !== 'string' || !isHttpsUrl(record.endpoint)) return undefined
-  if (typeof record.keys !== 'object' || record.keys === null) return undefined
-  const keys = record.keys as Record<string, unknown>
-  if (typeof keys.p256dh !== 'string' || keys.p256dh === '') return undefined
-  if (typeof keys.auth !== 'string' || keys.auth === '') return undefined
-  // Browsers attach extras (expirationTime); only what web-push needs is kept.
-  return { endpoint: record.endpoint, keys: { p256dh: keys.p256dh, auth: keys.auth } }
-}
-
 function parseHookPayload(body: unknown): HookPayload | undefined {
   if (typeof body !== 'object' || body === null) return undefined
   const record = body as Record<string, unknown>
@@ -134,8 +114,6 @@ export function createApp(config: AppConfig) {
 
   const alertThresholdMs = config.alerts?.thresholdMs ?? DEFAULT_ALERT_THRESHOLD_MS
   const questionTimeoutMs = config.questionTimeoutMs ?? DEFAULT_QUESTION_TIMEOUT_MS
-  const sendPush = config.alerts?.sendPush
-  const pushRegistry = sendPush === undefined ? undefined : createPushRegistry(sendPush)
 
   // The isolation registry: one runtime per workspace, built on first touch and
   // cached. Each runtime owns its event ring buffer, pause bit, held-prompt
@@ -148,12 +126,10 @@ export function createApp(config: AppConfig) {
     if (runtime === undefined) {
       runtime = createWorkspaceRuntime({
         ...(config.now ? { now: config.now } : {}),
-        alertThresholdMs,
         ...(config.permissionTimeoutMs !== undefined
           ? { permissionTimeoutMs: config.permissionTimeoutMs }
           : {}),
         questionTimeoutMs,
-        pushRegistry,
       })
       runtimes.set(workspaceId, runtime)
     }
@@ -245,33 +221,11 @@ export function createApp(config: AppConfig) {
   app.get('/api/deck-config', requireWorkspace('deck', workspaceStore), (c) =>
     c.json({
       alertThresholdMs,
-      vapidPublicKey: config.alerts?.vapidPublicKey ?? null,
       // A hard reload starts from initialDeckState (unpaused) and gets no SSE
       // replay without a Last-Event-ID; deck-config is where it learns the mode.
       paused: runtimeFor(c.get('workspaceId')).pauseState.isPaused(),
     }),
   )
-
-  app.post('/api/push/subscriptions', requireWorkspace('deck', workspaceStore), async (c) => {
-    let body: unknown
-    try {
-      body = await c.req.json()
-    } catch {
-      return c.json({ error: 'body must be JSON' }, 400)
-    }
-
-    const subscription = parsePushSubscription(body)
-    if (subscription === undefined) {
-      return c.json(
-        { error: 'expected a Web Push subscription with endpoint and keys.p256dh/keys.auth' },
-        400,
-      )
-    }
-
-    // The deck re-registers on every connect — registration is idempotent.
-    pushRegistry?.register(subscription)
-    return c.json({ ok: true }, 201)
-  })
 
   const maxStreamClients = config.maxStreamClients ?? DEFAULT_MAX_STREAM_CLIENTS
 
@@ -282,7 +236,6 @@ export function createApp(config: AppConfig) {
   registerPermissionRoutes(app, {
     store: workspaceStore,
     runtimeFor,
-    pushRegistry,
   })
 
   // The AskUserQuestion hack shares the permission gate's fallback policy

@@ -4,8 +4,7 @@ import type { AppEnv, RuntimeFor } from './app.ts'
 import { requireWorkspace } from './auth.ts'
 import { classifyBash } from './bash-classifier.ts'
 import type { PermissionRisk } from './events.ts'
-import type { PushRegistry } from './push-registry.ts'
-import { clampDetail, extractToolDetail, permissionDetail } from './tool-detail.ts'
+import { extractToolDetail, permissionDetail } from './tool-detail.ts'
 import type { WorkspaceStore } from './workspace-store.ts'
 
 const MAX_TITLE_LENGTH = 120
@@ -44,7 +43,6 @@ function parseResolutionAction(body: unknown): ResolutionAction | undefined {
 export type PermissionRoutesConfig = {
   readonly store: WorkspaceStore
   readonly runtimeFor: RuntimeFor
-  readonly pushRegistry?: PushRegistry | undefined
 }
 
 /**
@@ -56,7 +54,7 @@ export type PermissionRoutesConfig = {
  * be rendered and answered by A's deck.
  */
 export function registerPermissionRoutes(app: Hono<AppEnv>, config: PermissionRoutesConfig): void {
-  const { store, runtimeFor, pushRegistry } = config
+  const { store, runtimeFor } = config
 
   app.post('/api/permission', requireWorkspace('hook', store), async (c) => {
     const { eventLog, permStore: promptStore } = runtimeFor(c.get('workspaceId'))
@@ -108,23 +106,9 @@ export function registerPermissionRoutes(app: Hono<AppEnv>, config: PermissionRo
         : 'routine'
     eventLog.publish({ type: 'permission', ...base, tool: payload.tool_name, detail, risk })
 
-    // D11: pending prompts always alert — they block a session. A prompt the
-    // no-deck fallback already answered was never pending; alerting for a
-    // card that doesn't exist would be a lie. The service worker drops the
-    // push when a deck window is visible (the takeover is the alert there).
-    // The full payload lives on the approval card; the push only says "come
-    // look" and must stay under the ~4KB Web Push payload cap.
-    if (held.pending) {
-      pushRegistry?.broadcast(
-        JSON.stringify({
-          kind: 'permission',
-          title: base.title,
-          tool: payload.tool_name,
-          detail: clampDetail(detail),
-        }),
-      )
-    }
-
+    // D11's off-deck alert channel is gone (#57): a held prompt announces
+    // itself by taking over the deck screen, and a phone nobody is looking at
+    // stays silent. The permission event above is the only delivery.
     const decision = await held.decision
     eventLog.publish({
       type: 'permission-resolved',

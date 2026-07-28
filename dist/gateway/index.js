@@ -1,21 +1,9 @@
 import { DatabaseSync } from 'node:sqlite';
 import { serve } from '@hono/node-server';
-import webpush from 'web-push';
 import { createApp } from "./app.js";
 import { loadConfigFromEnv } from "./env-config.js";
 import { createWorkspaceStore } from "./workspace-store.js";
 const config = loadConfigFromEnv(process.env);
-let alerts = { thresholdMs: config.alertThresholdMs };
-if (config.vapid !== undefined) {
-    webpush.setVapidDetails(config.vapid.subject, config.vapid.publicKey, config.vapid.privateKey);
-    alerts = {
-        ...alerts,
-        vapidPublicKey: config.vapid.publicKey,
-        sendPush: async (subscription, payload) => {
-            await webpush.sendNotification(subscription, payload);
-        },
-    };
-}
 // Backward compatibility: if the two static env tokens are present, they become
 // the hook key and deck key of one implicit pre-seeded workspace, so an existing
 // deployment keeps working with the exact tokens already in its .env. Absent —
@@ -30,7 +18,7 @@ if (config.hookToken !== undefined && config.deckToken !== undefined) {
 }
 const { app, sweepExpired } = createApp({
     workspaceStore,
-    alerts,
+    alerts: { thresholdMs: config.alertThresholdMs },
     questionTimeoutMs: config.questionTimeoutMs,
     mint: {
         local: config.localMint,
@@ -48,6 +36,5 @@ if (config.hostedMint !== undefined) {
     sweep.unref();
 }
 serve({ fetch: app.fetch, port: config.port }, (info) => {
-    console.log(`slopdeck gateway listening on :${info.port}` +
-        (config.vapid === undefined ? ' (web push disabled — no VAPID keys)' : ''));
+    console.log(`slopdeck gateway listening on :${info.port}`);
 });

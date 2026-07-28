@@ -27,11 +27,11 @@ everything else renders as a dim one-liner.
 
 **Completion alerts that stay meaningful.** A `Stop` alerts only when the turn
 ran at least the threshold (45s default, `SLOPDECK_ALERT_THRESHOLD_MS`) —
-short chat turns stay silent. Channel follows visibility: a visible deck gets
-a green boundary flash and a vibration tap; a backgrounded or locked phone
-gets a Web Push notification carrying the session title (enable by setting
-the VAPID variables from `deploy/.env.example` — without them, only in-page
-alerts fire).
+short chat turns stay silent. The alert lands on the deck itself: a green
+boundary flash and a vibration tap on the phone you're looking at. There is no
+notification to a phone you aren't — the deck is an ambient display, not a
+pager, and no server-side notification channel exists to leak across
+workspaces.
 
 **Approve or deny from the deck.** A `PermissionRequest` http hook — it fires
 only when a permission dialog would genuinely appear, so allowlisted commands
@@ -150,8 +150,8 @@ Re-pair any time — new phone, new domain — with `slopdeck qr`.
 ### 4. Dock it
 
 Tap the idle clock: the deck goes fullscreen and locks landscape. Add to Home
-Screen on Android for the installed-PWA experience (required for Web Push).
-Wake Lock keeps the screen alive in the dock.
+Screen for the installed-PWA experience. Wake Lock keeps the screen alive in
+the dock.
 
 ## Day-to-day controls
 

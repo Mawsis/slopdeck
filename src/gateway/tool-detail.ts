@@ -16,7 +16,7 @@ function clampCodePoints(text: string, max: number): string {
     .join('')
 }
 
-/** Ticker-sized: one strip row, or a push notification body. */
+/** Ticker-sized: one strip row. */
 export function clampDetail(text: string): string {
   return clampCodePoints(text, MAX_DETAIL_LENGTH)
 }

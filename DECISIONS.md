@@ -81,9 +81,12 @@ Always intercept while a deck is connected. The deck UI has a one-tap **Pause** 
 gateway to passthrough (instant `ask`). No arming ritual, no presence heuristics.
 
 ### D6. Phone client
-Installed PWA on **Android** (Add to Home Screen). Wake Lock API keeps the docked screen
-alive; `navigator.vibrate` provides the docked haptic tap; **Web Push** (service worker)
-delivers alerts when the app is backgrounded or the screen is locked. No native app.
+Installed PWA (Add to Home Screen). Wake Lock API keeps the docked screen alive and
+`navigator.vibrate` provides the docked haptic tap. No native app.
+
+> **Superseded in part (#57).** Web Push originally delivered alerts to a backgrounded or
+> locked phone. It was removed — see D11 — which also dropped the Android-only constraint
+> its service-worker support had imposed.
 
 ### D7. Activity ticker
 `PostToolUse` (completed actions only — the ledger never lies about denied/failed calls),
@@ -112,9 +115,16 @@ A leaked deck token cannot forge events; a leaked hook token cannot approve anyt
 
 ### D11. Alerts
 Context-aware and thresholded:
-- Pending permission prompts **always** alert (they block a session).
+- Pending permission prompts **always** alert (they block a session) — by taking over the deck screen.
 - `Stop` alerts fire only when the turn ran ≥ ~45s (configurable) — short chat turns stay silent.
-- Channel by visibility: deck visible → in-page flash + vibrate; backgrounded/locked → Web Push.
+- One channel: the deck itself — in-page boundary flash + vibrate.
+
+> **Amended (#57).** The channel was originally chosen by visibility, with a backgrounded or
+> locked phone receiving a Web Push notification instead. That subsystem is gone: a single
+> process-global registry fanned every workspace's alerts — carrying the originating
+> session's project name — to every paired deck on the gateway. A phone nobody is looking at
+> is now deliberately silent; the deck is an ambient display, not a pager. The threshold and
+> staleness rules below are unchanged.
 
 ### D12. Visual language (source: CCSHARE DESIGN.md + pixel Claude starburst + Clawd ASCII)
 Retro 8-bit / terminal aesthetic adopted wholesale: `#0c0c0c` background, `#FF6B00` primary
@@ -176,16 +186,13 @@ token, so a forced rebrand is an asset swap, not a refactor.
   file path) — no blind approvals.
 - All slopdeck state is in-memory; a gateway restart loses only ticker history and any
   pending prompt (which then falls back per D4).
-- D11's channel selection is enforced on the phone, at delivery time: the gateway pushes
-  every threshold-crossing stop (it mirrors deck state through the same pure reducer), and
-  the service worker drops the notification when a deck window is visible — the page has
-  already flashed. Visibility is only truthfully known on the phone at the moment the alert
-  would render; reporting it to the gateway would be stale the instant the screen locks.
-  A dead subscription (push service 404/410) is pruned; transient send failures are not.
+- D11's alert decision is made entirely on the phone, by the same pure reducer, from the
+  frames that workspace's own SSE stream delivered. The gateway mirrors no deck state and
+  sends no notification of its own (#57), so there is no shared registry to leak through.
 - Alerts are news, not history: a stop older than ~10s at receipt never alerts. A reloading
   deck (no `Last-Event-ID`) replays the whole ring buffer — the clock absorbs it silently
-  and only near-live stops flash. The gateway's push decision consumes live events only,
-  so it needs no such guard.
+  and only near-live stops flash. With the gateway out of the alert path (#57), this
+  staleness guard is the deck's alone.
 
 ## Spec corrections
 
@@ -209,5 +216,5 @@ dialogs and fires only for genuine prompts — and D3/D4 were updated accordingl
 | Phase | Scope | Deliverables |
 |---|---|---|
 | 1 | Gateway skeleton | Hono service (event ingest, SSE stream, token middleware), Docker + Caddy deploy on VPS, hook config generator, PWA shell with idle clock |
-| 2 | Ambient core | `UserPromptSubmit`/`Stop` timer states, `PostToolUse` ticker + Bash classifier, alert engine (flash/vibrate/Web Push, 45s threshold), session labeling, themed UI (D12–D14, D16–D17: dim ambient states, Clawd indicator, landscape clock) |
+| 2 | Ambient core | `UserPromptSubmit`/`Stop` timer states, `PostToolUse` ticker + Bash classifier, alert engine (flash/vibrate, 45s threshold; Web Push shipped here and was removed in #57), session labeling, themed UI (D12–D14, D16–D17: dim ambient states, Clawd indicator, landscape clock) |
 | 3 | Interactive | `PermissionRequest` interception UI (Allow/Deny/Ask-in-terminal, hold-to-Allow per D15, prompt-arrival choreography per D17), Pause toggle, 540s no-decision fallback, FIFO prompt queue, AskUserQuestion hack (`PreToolUse`) behind feature flag + canary test |

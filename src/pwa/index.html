@@ -546,9 +546,9 @@
   let bubbleState = initialBubble
   let deckToken = null
   let connected = false
-  // Threshold and VAPID key are the gateway's to decide — defaults hold only
+  // The alert threshold is the gateway's to decide — the default holds only
   // until the first /api/deck-config fetch succeeds.
-  let deckConfig = { alertThresholdMs: undefined, vapidPublicKey: null }
+  let deckConfig = { alertThresholdMs: undefined }
 
   // D17: the transition overlay. Which choreography (if any) a repaint earns
   // is deckTransition's call, judged on before/after state signatures — the
@@ -651,7 +651,8 @@
   setInterval(render, 500)
 
   // D11: one full-saturation boundary flash + a haptic tap, then stillness.
-  // The hidden-deck channel is the gateway's push — nothing to do here.
+  // This is the only alert channel — a deck nobody is looking at stays silent,
+  // since the off-deck push channel was removed in #57.
   function fireDoneAlert() {
     alertFlash.classList.remove('firing')
     void alertFlash.offsetWidth // restart the animation for back-to-back alerts
@@ -791,8 +792,8 @@
       // A hold begun on the previous card must not keep charging over this
       // one — the finger is now resting on a different question.
       cancelAllowHold()
-      // D11: prompt arrival always alerts — this is the in-page channel; the
-      // service worker covers the backgrounded one.
+      // D11: prompt arrival always alerts. The takeover card and this tap are
+      // the whole alert — there is no backgrounded channel behind them (#57).
       if ('vibrate' in navigator) navigator.vibrate([200, 80, 200])
     }
   }
@@ -973,15 +974,11 @@
   document.getElementById('approve-deny').addEventListener('click', () => resolveCurrentPrompt('deny'))
   document.getElementById('approve-ask').addEventListener('click', () => resolveCurrentPrompt('ask'))
 
-  function vapidKeyBytes(base64url) {
-    const padded = base64url + '='.repeat((4 - (base64url.length % 4)) % 4)
-    const raw = atob(padded.replace(/-/g, '+').replace(/_/g, '/'))
-    return Uint8Array.from(raw, (char) => char.charCodeAt(0))
-  }
-
-  // Subscriptions live in gateway memory, so every (re)connect re-fetches the
-  // config and re-registers. Any failure leaves in-page alerts intact.
-  async function registerPush(token) {
+  // The gateway owns the alert threshold and the pause bit, so every
+  // (re)connect re-fetches them. The service worker is registered alongside —
+  // it only makes the deck installable; there is no push channel behind it
+  // (#57). Any failure here leaves the in-page alert path intact.
+  async function loadDeckConfig(token) {
     try {
       const response = await fetch('/api/deck-config', {
         headers: { Authorization: 'Bearer ' + token },
@@ -994,21 +991,11 @@
         state = reduceDeck(state, { type: 'mode', paused: deckConfig.paused === true })
         render()
       }
-      if (!deckConfig.vapidPublicKey) return
-      if (!('serviceWorker' in navigator) || !('PushManager' in window)) return
-      const registration = await navigator.serviceWorker.register('/sw.js', { type: 'module' })
-      const subscription = await registration.pushManager.subscribe({
-        userVisibleOnly: true,
-        applicationServerKey: vapidKeyBytes(deckConfig.vapidPublicKey),
-      })
-      await fetch('/api/push/subscriptions', {
-        method: 'POST',
-        headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
-        body: JSON.stringify(subscription),
-      })
+      if (!('serviceWorker' in navigator)) return
+      await navigator.serviceWorker.register('/sw.js', { type: 'module' })
     } catch {
-      // Notification permission denied, or push unsupported — the deck still
-      // flashes while visible; only the locked-screen channel is lost.
+      // An unsupported or blocked service worker costs the deck nothing but
+      // installability — the live view and its alerts run off the SSE stream.
     }
   }
 
@@ -1053,7 +1040,7 @@
       connected = true
       status.textContent = 'connected'
       render()
-      registerPush(token)
+      loadDeckConfig(token)
     }
     source.onerror = () => {
       connected = false

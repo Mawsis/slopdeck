@@ -1,7 +1,7 @@
 import { basename } from 'node:path';
 import { requireWorkspace } from "./auth.js";
 import { classifyBash } from "./bash-classifier.js";
-import { clampDetail, extractToolDetail, permissionDetail } from "./tool-detail.js";
+import { extractToolDetail, permissionDetail } from "./tool-detail.js";
 const MAX_TITLE_LENGTH = 120;
 function parsePermissionPayload(body) {
     if (typeof body !== 'object' || body === null)
@@ -38,7 +38,7 @@ function parseResolutionAction(body) {
  * be rendered and answered by A's deck.
  */
 export function registerPermissionRoutes(app, config) {
-    const { store, runtimeFor, pushRegistry } = config;
+    const { store, runtimeFor } = config;
     app.post('/api/permission', requireWorkspace('hook', store), async (c) => {
         const { eventLog, permStore: promptStore } = runtimeFor(c.get('workspaceId'));
         let body;
@@ -84,20 +84,9 @@ export function registerPermissionRoutes(app, config) {
             ? 'high'
             : 'routine';
         eventLog.publish({ type: 'permission', ...base, tool: payload.tool_name, detail, risk });
-        // D11: pending prompts always alert — they block a session. A prompt the
-        // no-deck fallback already answered was never pending; alerting for a
-        // card that doesn't exist would be a lie. The service worker drops the
-        // push when a deck window is visible (the takeover is the alert there).
-        // The full payload lives on the approval card; the push only says "come
-        // look" and must stay under the ~4KB Web Push payload cap.
-        if (held.pending) {
-            pushRegistry?.broadcast(JSON.stringify({
-                kind: 'permission',
-                title: base.title,
-                tool: payload.tool_name,
-                detail: clampDetail(detail),
-            }));
-        }
+        // D11's off-deck alert channel is gone (#57): a held prompt announces
+        // itself by taking over the deck screen, and a phone nobody is looking at
+        // stays silent. The permission event above is the only delivery.
         const decision = await held.decision;
         eventLog.publish({
             type: 'permission-resolved',

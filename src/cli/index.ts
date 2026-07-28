@@ -57,8 +57,8 @@ export function parseCliArgs(argv: readonly string[]): CliArgs | null {
 /** Friendly menu labels for the known install choices; falls back to the raw
  * value for anything not listed. */
 const CHOICE_LABELS: Record<string, string> = {
-  local: 'local — runs on this machine, phone pairs over your Wi-Fi (in-page alerts)',
-  hosted: 'hosted — always-on gateway, phone pairs from anywhere (locked-screen push)',
+  local: 'local — runs on this machine, phone pairs over your Wi-Fi',
+  hosted: 'hosted — always-on gateway, phone pairs from anywhere',
 }
 
 function ask(question: string, hidden: boolean): Promise<string> {

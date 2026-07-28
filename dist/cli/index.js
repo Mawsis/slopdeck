@@ -51,8 +51,8 @@ export function parseCliArgs(argv) {
 /** Friendly menu labels for the known install choices; falls back to the raw
  * value for anything not listed. */
 const CHOICE_LABELS = {
-    local: 'local — runs on this machine, phone pairs over your Wi-Fi (in-page alerts)',
-    hosted: 'hosted — always-on gateway, phone pairs from anywhere (locked-screen push)',
+    local: 'local — runs on this machine, phone pairs over your Wi-Fi',
+    hosted: 'hosted — always-on gateway, phone pairs from anywhere',
 };
 function ask(question, hidden) {
     const rl = createInterface({ input: process.stdin, output: process.stdout, terminal: true });

@@ -105,9 +105,6 @@ export async function install(
     io.say('could not detect a LAN IP — the phone must reach this machine directly; nothing was written')
     return { ok: false }
   }
-  if (mode === LOCAL) {
-    io.say('note: on the LAN you get in-page alerts only; locked-screen notifications need the hosted option.')
-  }
 
   const interceptQuestions = await io.confirm(
     'enable question interception (answer AskUserQuestion from the deck — undocumented hack)?',
