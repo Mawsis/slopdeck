@@ -522,6 +522,158 @@ export function queueBadge(prompts) {
   return waiting > 0 ? `+${waiting} QUEUED` : ''
 }
 
+/**
+ * @typedef {{ choice: string, selected: boolean }} CardOption one tappable
+ *   choice on a question card, and whether the draft currently holds it.
+ * @typedef {{ label: string, disabled: boolean }} CardConfirm the multiSelect
+ *   commit button — a set of taps is not an answer until it is confirmed.
+ * @typedef {{ visible: boolean, hold: boolean, card: PendingPrompt | null,
+ *   promptId: string | null, kind: 'permission' | 'question' | null,
+ *   cardChanged: boolean, draftValid: boolean, heading: string,
+ *   attribution: string, queueBadge: string, payload: string | null,
+ *   showActions: boolean, options: readonly CardOption[],
+ *   confirm: CardConfirm | null, risk: 'high' | 'routine' }} CardRender
+ */
+/** An empty takeover: nothing held, so nothing to show and nothing to carry.
+ * @type {CardRender} */
+const EMPTY_CARD_RENDER = Object.freeze({
+  visible: false,
+  hold: false,
+  card: null,
+  promptId: null,
+  kind: null,
+  // No card is shown, so no hold and no draft can belong to one — a carried
+  // charge or half-answered set must never look current against nothing.
+  cardChanged: false,
+  draftValid: false,
+  heading: '',
+  attribution: '',
+  queueBadge: '',
+  payload: null,
+  showActions: false,
+  options: Object.freeze([]),
+  confirm: null,
+  risk: /** @type {const} */ ('routine'),
+})
+
+/** How much of a session id the attribution shows — enough to tell two prompts
+ * from one project apart without spending the line on an opaque uuid. */
+const SESSION_LABEL_LENGTH = 8
+
+/**
+ * The whole Held Prompt card as one decision: what the takeover displays, and
+ * whether the in-progress draft still belongs to the card being displayed.
+ *
+ * The visible card is always the head of the FIFO queue, so the terminal
+ * blocked longest is answered first. Three properties are load-bearing beyond
+ * the display strings:
+ *
+ * - `cardChanged` — the visible prompt is not the one already shown, so the
+ *   renderer resets the draft, cancels a hold begun on the previous card, and
+ *   buzzes. Computed here rather than in the DOM so it is pinnable.
+ * - `draftValid` — the draft was composed against *this* card. False against a
+ *   permission card (a question draft can never answer one) and false whenever
+ *   the head has moved, so an answer computed for one prompt is never applied
+ *   to another.
+ * - `hold` — the draft is spent (every question answered, or a stale step past
+ *   the end of the list) while the answer's POST is in flight. The card stays
+ *   visible and carries no fresh content, so the renderer keeps its last frame
+ *   instead of painting an empty one. A permission card never holds: it has no
+ *   draft to exhaust.
+ *
+ * @param {readonly PendingPrompt[]} prompts the pending queue, oldest first
+ * @param {QuestionDraft} draft the in-progress answering draft
+ * @param {string | null} shownPromptId the prompt the card currently displays
+ * @returns {CardRender}
+ */
+export function cardRender(prompts, draft, shownPromptId) {
+  const card = prompts[0]
+  if (card === undefined) return EMPTY_CARD_RENDER
+
+  const cardChanged = card.promptId !== shownPromptId
+  const attribution =
+    card.sessionId === ''
+      ? card.title
+      : `${card.title} · ${card.sessionId.slice(0, SESSION_LABEL_LENGTH)}`
+  const base = {
+    visible: true,
+    card,
+    promptId: card.promptId,
+    cardChanged,
+    attribution,
+    queueBadge: queueBadge(prompts),
+  }
+
+  if (card.kind === 'permission') {
+    return {
+      ...base,
+      hold: false,
+      kind: /** @type {const} */ ('permission'),
+      // A question draft can never answer a permission card, whatever step it
+      // is on — the Allow/Deny rail is the only way this one settles.
+      draftValid: false,
+      heading: `▲ ${card.tool}`,
+      // Command text is untrusted input; it is carried as data and only ever
+      // reaches the DOM through textContent.
+      payload: card.detail,
+      showActions: true,
+      options: Object.freeze([]),
+      confirm: null,
+      risk: card.risk,
+    }
+  }
+
+  // A draft belongs to the card it was composed against, and only that one.
+  const draftValid = !cardChanged
+  const questions = card.questions
+  const spec = questions[draft.step]
+  const questionBase = {
+    ...base,
+    kind: /** @type {const} */ ('question'),
+    draftValid,
+    heading: '? QUESTION',
+    // Answering a question is a single tap — the Allow/Deny rail is replaced
+    // by the choice list, so the destructive-hold affordance never appears.
+    showActions: false,
+    risk: /** @type {const} */ ('routine'),
+  }
+
+  if (spec === undefined) {
+    // Exhausted (or a stale step past the end): hold the last frame. Null
+    // payload and no options is what tells the renderer to paint nothing —
+    // an event landing mid-POST must not blank a card that is still up.
+    return {
+      ...questionBase,
+      hold: true,
+      payload: null,
+      options: Object.freeze([]),
+      confirm: null,
+    }
+  }
+
+  // Multi-question calls carry a step counter so the answerer knows more
+  // remain; a single question needs no such preamble.
+  const progress = questions.length > 1 ? `(${draft.step + 1}/${questions.length}) ` : ''
+  const label = spec.header ? `${spec.header} — ${spec.question}` : spec.question
+  return {
+    ...questionBase,
+    hold: false,
+    payload: `${progress}${label}`,
+    options: spec.options.map((choice) => ({
+      // Only a multiSelect step shows a set in progress; a single-select tap
+      // commits immediately, so nothing is ever pressed-but-uncommitted.
+      choice,
+      selected: spec.multiSelect && draft.selected.includes(choice),
+    })),
+    confirm: spec.multiSelect
+      ? {
+          label: draft.selected.length > 0 ? `CONFIRM (${draft.selected.length})` : 'CONFIRM',
+          disabled: draft.selected.length === 0,
+        }
+      : null,
+  }
+}
+
 /** D15: long enough to stop a brush, short enough not to punish every allow. */
 export const ALLOW_HOLD_MS = 500
 

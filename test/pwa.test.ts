@@ -308,8 +308,11 @@ describe('PWA shell', () => {
     expect(html).toContain("addEventListener('question'")
     expect(html).toContain("addEventListener('question-resolved'")
     // The card branches on kind — a question shows choice buttons, not the
-    // hold-to-Allow rail.
-    expect(html).toContain("kind === 'question'")
+    // hold-to-Allow rail. The branch itself is the shared decision's
+    // (cardRender's showActions); the document only applies it.
+    expect(html).toContain('cardRender')
+    expect(html).toMatch(/approvalActions\.classList\.toggle\('hidden', !render\.showActions\)/)
+    expect(html).toMatch(/questionOptions\.classList\.toggle\('hidden', render\.showActions\)/)
     expect(html).toContain('id="question-options"')
     // Each tapped choice answers over plain HTTP (D8); ask stays an escape.
     expect(html).toContain('/answer')

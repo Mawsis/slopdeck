@@ -469,6 +469,7 @@
     allowHoldMs,
     ambientShift,
     bubbleLine,
+    cardRender,
     bubbleVerb,
     bubbleVerbLine,
     bubbleVisible,
@@ -491,7 +492,6 @@
     handshakeWave,
     localEventTime,
     pulseColon,
-    queueBadge,
     reduceBubble,
     reduceDeck,
     reducePrompts,
@@ -759,36 +759,37 @@
   let questionDraft = initialQuestionDraft
   // The takeover exists to be answered — its Clawd is always the alarmed one.
   approvalClawd.setAttribute('src', clawdSprite('alarmed'))
+  // The DOM layer is a painter over cardRender: every decision about what the
+  // card shows — and whether the draft still belongs to it — is made in the
+  // shared module and merely applied here.
   function renderApproval() {
-    const current = prompts[0]
-    if (current === undefined) {
+    // A changed card resets the draft, so the projection must be taken against
+    // the reset one — otherwise the options would show the previous card's
+    // leftover step. Which card is visible never depends on the draft, so
+    // deciding that first and re-projecting is the same card either way.
+    if (cardRender(prompts, questionDraft, shownPromptId).cardChanged) {
+      questionDraft = initialQuestionDraft
+    }
+    const render = cardRender(prompts, questionDraft, shownPromptId)
+    if (!render.visible) {
       approval.classList.add('hidden')
       shownPromptId = null
       cancelAllowHold()
       return
     }
-    // Card changed: reset the draft BEFORE rendering so options reflect the
-    // new card's first question, not the previous card's leftover step.
-    const cardChanged = current.promptId !== shownPromptId
-    if (cardChanged) questionDraft = initialQuestionDraft
     approval.classList.remove('hidden')
-    const isQuestion = current.kind === 'question'
-    approvalTool.textContent = isQuestion ? '? QUESTION' : '▲ ' + current.tool
+    approvalTool.textContent = render.heading
     // The session label tells two prompts from one project apart; the badge
     // says how many more wait behind this card (empty once the queue drains).
-    approvalSession.textContent =
-      current.title + (current.sessionId ? ' · ' + current.sessionId.slice(0, 8) : '')
-    queueBadgeEl.textContent = queueBadge(prompts)
-    approvalActions.classList.toggle('hidden', isQuestion)
-    questionOptions.classList.toggle('hidden', !isQuestion)
-    if (isQuestion) {
-      renderQuestionStep(current)
-    } else {
-      // Command text is untrusted input — textContent only, never markup.
-      approvalPayload.textContent = current.detail
-    }
-    if (cardChanged) {
-      shownPromptId = current.promptId
+    approvalSession.textContent = render.attribution
+    queueBadgeEl.textContent = render.queueBadge
+    approvalActions.classList.toggle('hidden', !render.showActions)
+    questionOptions.classList.toggle('hidden', render.showActions)
+    // A held frame carries no content: the answer's POST is in flight and the
+    // last painted frame stays exactly as it is, so the card never blanks.
+    if (!render.hold) paintCardBody(render)
+    if (render.cardChanged) {
+      shownPromptId = render.promptId
       // A hold begun on the previous card must not keep charging over this
       // one — the finger is now resting on a different question.
       cancelAllowHold()
@@ -833,47 +834,37 @@
     renderApproval()
   }
 
-  // Render the question the draft is currently on: its text and its options.
-  // A single AskUserQuestion call may hold several questions — we step through
-  // them one at a time (the gateway answers the whole set at once), so the
-  // card shows questions[step], not a flat field.
-  function renderQuestionStep(card) {
-    const questions = Array.isArray(card.questions) ? card.questions : []
-    const spec = questions[questionDraft.step]
-    if (spec === undefined) {
-      // Every question answered — the POST is in flight; hold the last frame.
-      approvalPayload.textContent = ''
+  // Paint the projected card body: the payload line, plus the choice buttons a
+  // question card puts in place of the Allow/Deny rail. Everything painted here
+  // is untrusted input — textContent only, never markup.
+  function paintCardBody(render) {
+    approvalPayload.textContent = render.payload
+    if (render.showActions) {
       questionOptions.replaceChildren()
       return
     }
-    // Untrusted input — textContent only, never markup. Prefix multi-question
-    // calls with a step counter so the answerer knows more remain.
-    const progress = questions.length > 1 ? '(' + (questionDraft.step + 1) + '/' + questions.length + ') ' : ''
-    const label = spec.header ? spec.header + ' — ' + spec.question : spec.question
-    approvalPayload.textContent = progress + label
-    const options = Array.isArray(spec.options) ? spec.options : []
-    const buttons = options.map((choice) => {
+    const buttons = render.options.map((option) => {
       const button = document.createElement('button')
       button.type = 'button'
-      button.textContent = choice
+      button.textContent = option.choice
       // On a multiSelect step, a tap toggles and stays; the picked ones read
       // as pressed so the finger knows the set so far.
-      if (spec.multiSelect && questionDraft.selected.includes(choice)) {
+      if (option.selected) {
         button.setAttribute('aria-pressed', 'true')
         button.classList.add('selected')
       }
-      button.addEventListener('click', () => advanceDraft(card, { type: 'tap', choice }))
+      button.addEventListener('click', () => advanceDraft({ type: 'tap', choice: option.choice }))
       return button
     })
     // multiSelect needs an explicit commit — a set of one tap is not the
     // answer; CONFIRM advances the step (disabled while nothing is chosen).
-    if (spec.multiSelect) {
+    if (render.confirm !== null) {
       const confirm = document.createElement('button')
       confirm.type = 'button'
       confirm.id = 'question-confirm'
-      confirm.textContent = 'CONFIRM' + (questionDraft.selected.length ? ' (' + questionDraft.selected.length + ')' : '')
-      confirm.disabled = questionDraft.selected.length === 0
-      confirm.addEventListener('click', () => advanceDraft(card, { type: 'confirm' }))
+      confirm.textContent = render.confirm.label
+      confirm.disabled = render.confirm.disabled
+      confirm.addEventListener('click', () => advanceDraft({ type: 'confirm' }))
       buttons.push(confirm)
     }
     const ask = document.createElement('button')
@@ -888,9 +879,15 @@
   // A tap or confirm feeds the draft reducer. When every question has an
   // answer the complete set posts at once; until then we re-render the next
   // step. multiSelect toggles re-render in place (still same step).
-  function advanceDraft(card, action) {
+  function advanceDraft(action) {
     if (resolving) return
-    const questions = Array.isArray(card.questions) ? card.questions : []
+    // The projection names the card the draft is being composed against. It is
+    // read live rather than closed over at render time — but nothing here yet
+    // acts on `draftValid`, so a tap against a swapped card still lands exactly
+    // as it did before; binding the answer to its prompt is #62's change.
+    const render = cardRender(prompts, questionDraft, shownPromptId)
+    if (render.card === null || render.card.kind !== 'question') return
+    const questions = render.card.questions
     questionDraft = reduceQuestionDraft(questions, questionDraft, action)
     const complete = draftAnswers(questions, questionDraft)
     if (complete !== null) {
