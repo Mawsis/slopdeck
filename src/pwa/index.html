@@ -468,6 +468,7 @@
   import {
     allowHoldMs,
     ambientShift,
+    answerTarget,
     bubbleLine,
     bubbleVerb,
     bubbleVerbLine,
@@ -497,6 +498,7 @@
     reducePrompts,
     reduceQuestionDraft,
     runningCountBadge,
+    settlesCard,
     STRIPE_WIPE_MS,
     titleVisible,
     VERB_CYCLE_MS,
@@ -757,6 +759,12 @@
   // committed answers so far). Reset whenever the top card changes — a
   // half-answered multi-question call must not bleed into the next card.
   let questionDraft = initialQuestionDraft
+  // The card the rail was last painted for. The Allow/Deny/Ask buttons are
+  // static DOM rather than rebuilt per card, so they cannot close over their
+  // card the way the option buttons do — this is that closure, written down.
+  // A decision taken on the rail is composed against whatever was last painted
+  // under the finger, never against a live read at the moment of the tap.
+  let paintedPromptId = null
   // The takeover exists to be answered — its Clawd is always the alarmed one.
   approvalClawd.setAttribute('src', clawdSprite('alarmed'))
   // The DOM layer is a painter over cardRender: every decision about what the
@@ -771,6 +779,7 @@
       questionDraft = initialQuestionDraft
     }
     const render = cardRender(prompts, questionDraft, shownPromptId)
+    paintedPromptId = render.promptId
     if (!render.visible) {
       approval.classList.add('hidden')
       shownPromptId = null
@@ -809,16 +818,27 @@
   // One resolution in flight at a time: a double tap must not answer the
   // next card in the queue with the previous card's intent.
   let resolving = false
-  async function resolveCurrentPrompt(action) {
-    const current = prompts[0]
-    if (current === undefined || resolving) return
+  // A rail decision is bound to the card it was taken against: `composedAgainst`
+  // is the promptId the finger started its hold (or tap) on, and answerTarget
+  // discards the decision outright if the head has moved since. Sending it
+  // would allow a command the user never looked at.
+  async function resolveCurrentPrompt(action, composedAgainst) {
+    if (resolving) return
+    const target = answerTarget(
+      cardRender(prompts, questionDraft, shownPromptId),
+      composedAgainst,
+      { rail: true },
+    )
+    if (target === null) return
     resolving = true
+    let status
     try {
-      await fetch('/api/prompts/' + encodeURIComponent(current.promptId) + '/resolution', {
+      const response = await fetch('/api/prompts/' + encodeURIComponent(target) + '/resolution', {
         method: 'POST',
         headers: { Authorization: 'Bearer ' + deckToken, 'Content-Type': 'application/json' },
         body: JSON.stringify({ action }),
       })
+      status = response.status
     } catch {
       // Network hiccup: leave the card up — the gateway's permission-resolved
       // event (or the 540s fallback) is the truth about whether it settled.
@@ -826,9 +846,15 @@
       return
     }
     resolving = false
-    // Drop the card locally on any completed round trip: 200 settled it here,
-    // 404 means it settled elsewhere — either way it is no longer pending.
-    prompts = reducePrompts(prompts, { type: 'permission-resolved', promptId: current.promptId })
+    // A completed round trip is not a settlement. Only a taken decision (2xx)
+    // or an explicit already-resolved (404) means the prompt is no longer held;
+    // a rejection leaves it open on the gateway, so the card must stay up and
+    // answerable rather than vanish while the terminal is still blocked.
+    if (!settlesCard(status)) {
+      renderApproval()
+      return
+    }
+    prompts = reducePrompts(prompts, { type: 'permission-resolved', promptId: target })
     renderApproval()
   }
 
@@ -836,6 +862,10 @@
   // question card puts in place of the Allow/Deny rail. Everything painted here
   // is untrusted input — textContent only, never markup.
   function paintCardBody(render) {
+    // Every control this paints is bound to the card being painted, so a tap
+    // that lands after the head moved carries the id it was composed against
+    // and is discarded rather than applied to whatever is up now.
+    const composedAgainst = render.promptId
     // A held frame carries no content of its own (`payload` null): today that
     // paints empty, exactly as before. Holding the last frame instead is #63's
     // change — `render.hold` is the seam it will act on.
@@ -856,7 +886,9 @@
         button.setAttribute('aria-pressed', 'true')
         button.classList.add('selected')
       }
-      button.addEventListener('click', () => advanceDraft({ type: 'tap', choice: option.choice }))
+      button.addEventListener('click', () =>
+        advanceDraft({ type: 'tap', choice: option.choice }, composedAgainst),
+      )
       return button
     })
     // multiSelect needs an explicit commit — a set of one tap is not the
@@ -867,14 +899,14 @@
       confirm.id = 'question-confirm'
       confirm.textContent = render.confirm.label
       confirm.disabled = render.confirm.disabled
-      confirm.addEventListener('click', () => advanceDraft({ type: 'confirm' }))
+      confirm.addEventListener('click', () => advanceDraft({ type: 'confirm' }, composedAgainst))
       buttons.push(confirm)
     }
     const ask = document.createElement('button')
     ask.type = 'button'
     ask.id = 'question-ask'
     ask.textContent = 'ASK IN TERMINAL'
-    ask.addEventListener('click', () => answerCurrentQuestion({ ask: true }))
+    ask.addEventListener('click', () => answerCurrentQuestion({ ask: true }, composedAgainst))
     buttons.push(ask)
     questionOptions.replaceChildren(...buttons)
   }
@@ -882,36 +914,56 @@
   // A tap or confirm feeds the draft reducer. When every question has an
   // answer the complete set posts at once; until then we re-render the next
   // step. multiSelect toggles re-render in place (still same step).
-  function advanceDraft(action) {
+  //
+  // `composedAgainst` is the promptId this button was drawn for, closed over at
+  // render time. The projection is read live, and a draft the projection no
+  // longer considers this card's is dropped rather than folded into it: the
+  // head can move between the render that drew the button and the tap that
+  // lands on it, and an answer for one prompt must never reach another.
+  function advanceDraft(action, composedAgainst) {
     if (resolving) return
-    // The projection names the card the draft is being composed against. It is
-    // read live rather than closed over at render time — but nothing here yet
-    // acts on `draftValid`, so a tap against a swapped card still lands exactly
-    // as it did before; binding the answer to its prompt is #62's change.
     const render = cardRender(prompts, questionDraft, shownPromptId)
-    if (render.kind !== 'question') return
+    if (answerTarget(render, composedAgainst) === null) {
+      // The card under the finger is gone. Repaint so the deck shows whatever
+      // is genuinely held now instead of acting on a card that has moved on.
+      renderApproval()
+      return
+    }
     questionDraft = reduceQuestionDraft(render.questions, questionDraft, action)
     const complete = draftAnswers(render.questions, questionDraft)
     if (complete !== null) {
-      answerCurrentQuestion({ answers: complete })
+      answerCurrentQuestion({ answers: complete }, composedAgainst)
       return
     }
     renderApproval()
   }
 
   // Post the assembled answer set (or the ask-in-terminal escape hatch) to the
-  // held question. Shares the single-resolution-in-flight guard — a double tap
-  // must not answer the next card with this card's intent.
-  async function answerCurrentQuestion(body) {
-    const current = prompts[0]
-    if (current === undefined || current.kind !== 'question' || resolving) return
+  // question it was composed against. Shares the single-resolution-in-flight
+  // guard — a double tap must not answer the next card with this card's intent.
+  //
+  // The target is the card the answer was composed against, not a live read of
+  // the head: answerTarget discards the answer entirely if the queue moved on
+  // between composing and sending, so an answer for prompt A can never be sent
+  // against prompt B's identifier.
+  async function answerCurrentQuestion(body, composedAgainst) {
+    if (resolving) return
+    const target = answerTarget(cardRender(prompts, questionDraft, shownPromptId), composedAgainst)
+    if (target === null) {
+      // The answer belongs to a card that is no longer up — discard it and
+      // repaint, rather than settling someone else's prompt with it.
+      renderApproval()
+      return
+    }
     resolving = true
+    let status
     try {
-      await fetch('/api/questions/' + encodeURIComponent(current.promptId) + '/answer', {
+      const response = await fetch('/api/questions/' + encodeURIComponent(target) + '/answer', {
         method: 'POST',
         headers: { Authorization: 'Bearer ' + deckToken, 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
       })
+      status = response.status
     } catch {
       // Network hiccup: leave the card up — the gateway's question-resolved
       // event (or the 540s fallback) is the truth about whether it settled.
@@ -919,9 +971,19 @@
       return
     }
     resolving = false
-    // Drop the card locally on any completed round trip: 200 settled it here,
-    // 404 means it settled elsewhere — either way it is no longer pending.
-    prompts = reducePrompts(prompts, { type: 'question-resolved', promptId: current.promptId })
+    // A completed round trip is not a settlement. The gateway 400s an answer
+    // set that does not match the held questions WITHOUT resolving the hold —
+    // clearing on that is the phantom card: gone from the deck, still blocking
+    // the terminal. Only a taken answer (2xx) or an explicit already-resolved
+    // (404) clears it; anything else leaves the card live to be re-answered.
+    if (!settlesCard(status)) {
+      // The draft is spent, so reset it — the card is still held and must be
+      // answerable from the top rather than stuck on a step past its end.
+      questionDraft = initialQuestionDraft
+      renderApproval()
+      return
+    }
+    prompts = reducePrompts(prompts, { type: 'question-resolved', promptId: target })
     renderApproval()
   }
 
@@ -939,8 +1001,11 @@
     allowButton.classList.remove('charging')
   }
   allowButton.addEventListener('pointerdown', (pointer) => {
-    const current = prompts[0]
-    if (current === undefined || resolving || allowHoldTimer !== null) return
+    // The hold is composed against the card under the finger when it lands;
+    // the completed hold answers that card or nothing at all.
+    const started = cardRender(prompts, questionDraft, shownPromptId)
+    if (started.kind !== 'permission' || resolving || allowHoldTimer !== null) return
+    const composedAgainst = started.promptId
     pointer.preventDefault()
     // Touch pointers get implicit capture, which would keep the charge alive
     // after the finger slides off the button — release it so pointerleave
@@ -948,15 +1013,16 @@
     if (allowButton.hasPointerCapture?.(pointer.pointerId)) {
       allowButton.releasePointerCapture(pointer.pointerId)
     }
-    const holdMs = allowHoldMs(current.risk)
+    const holdMs = allowHoldMs(started.risk)
     allowButton.style.setProperty('--hold-ms', holdMs + 'ms')
     allowButton.classList.add('charging')
     allowHoldPointerId = pointer.pointerId
     allowHoldTimer = setTimeout(() => {
       cancelAllowHold()
-      // The card may have settled elsewhere mid-hold; a completed hold must
-      // never answer a card it wasn't started on.
-      if (prompts[0]?.promptId === current.promptId) resolveCurrentPrompt('allow')
+      // The card may have settled elsewhere mid-hold; resolveCurrentPrompt
+      // binds on the card the hold started against and discards it otherwise,
+      // so a completed hold can never allow a command nobody looked at.
+      resolveCurrentPrompt('allow', composedAgainst)
     }, holdMs)
   })
   // Releasing early, sliding off, or losing the pointer resets the bar —
@@ -970,8 +1036,16 @@
   // A long press must charge the bar, not summon a context menu.
   allowButton.addEventListener('contextmenu', (menu) => menu.preventDefault())
 
-  document.getElementById('approve-deny').addEventListener('click', () => resolveCurrentPrompt('deny'))
-  document.getElementById('approve-ask').addEventListener('click', () => resolveCurrentPrompt('ask'))
+  // Deny and Ask settle instantly, but they bind to the card that was painted
+  // under the finger — not to a live read at click time, which would always
+  // agree with itself and guard nothing. A stream event landing between the
+  // paint and the click must not turn a deny of one command into a deny of
+  // another; `paintedPromptId` is what makes that discardable.
+  function railDecision(action) {
+    resolveCurrentPrompt(action, paintedPromptId)
+  }
+  document.getElementById('approve-deny').addEventListener('click', () => railDecision('deny'))
+  document.getElementById('approve-ask').addEventListener('click', () => railDecision('ask'))
 
   // The gateway owns the alert threshold and the pause bit, so every
   // (re)connect re-fetches them. The service worker is registered alongside —

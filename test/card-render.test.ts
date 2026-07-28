@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import {
+  answerTarget,
   cardRender,
   initialPrompts,
   initialQuestionDraft,
   reducePrompts,
   reduceQuestionDraft,
+  settlesCard,
   type PendingPrompt,
   type QuestionSpec,
 } from '../src/pwa/deck-reducer.js'
@@ -253,6 +255,102 @@ describe('card render decision', () => {
   })
 })
 
+describe('binding an answer to the prompt it was composed against', () => {
+  it('names the visible card when the draft belongs to it — the answer goes where it was composed', () => {
+    const prompts = [question('q-1', [single('Auth?', ['OAuth'])])]
+
+    expect(answerTarget(cardRender(prompts, initialQuestionDraft, 'q-1'), 'q-1')).toBe('q-1')
+  })
+
+  it('discards an answer composed against a card the queue has since moved past', () => {
+    // The head swapped between the render that drew the buttons and the tap:
+    // the draft belongs to q-1, but q-2 is what a live read would answer.
+    const prompts = [question('q-2', [single('Auth?', ['OAuth'])])]
+
+    expect(answerTarget(cardRender(prompts, initialQuestionDraft, 'q-2'), 'q-1')).toBeNull()
+  })
+
+  it('discards an answer aimed at a card that is no longer the head, even when it still queues behind', () => {
+    const prompts = [question('q-2', [single('Auth?', ['OAuth'])]), question('q-1', [single('DB?', ['Postgres'])])]
+
+    // q-1 is still held — but it is not the card the answer can settle, since
+    // the deck only ever answers the head. Sending it would answer q-2's hold
+    // with q-1's intent.
+    expect(answerTarget(cardRender(prompts, initialQuestionDraft, 'q-2'), 'q-1')).toBeNull()
+  })
+
+  it('discards an answer when the queue has drained entirely', () => {
+    expect(answerTarget(cardRender(initialPrompts, initialQuestionDraft, null), 'q-1')).toBeNull()
+  })
+
+  it('discards a question answer aimed at a permission card — the rail is the only way that one settles', () => {
+    const prompts = [permission('p-1')]
+
+    expect(answerTarget(cardRender(prompts, initialQuestionDraft, 'p-1'), 'p-1')).toBeNull()
+  })
+
+  it('names a permission card for the rail, which composes no draft', () => {
+    const prompts = [permission('p-1')]
+    const render = cardRender(prompts, initialQuestionDraft, 'p-1')
+
+    // The Allow/Deny rail carries no draft to invalidate, so it binds on the
+    // prompt id alone — but it must still be the card the finger started on.
+    expect(answerTarget(render, 'p-1', { rail: true })).toBe('p-1')
+    expect(answerTarget(render, 'p-0', { rail: true })).toBeNull()
+  })
+
+  it('discards a rail decision aimed at a question card — Allow can never answer a question', () => {
+    const prompts = [question('q-1', [single('Auth?', ['OAuth'])])]
+
+    expect(answerTarget(cardRender(prompts, initialQuestionDraft, 'q-1'), 'q-1', { rail: true })).toBeNull()
+  })
+
+  it('discards an answer composed against a card whose draft is stale even where the id still matches', () => {
+    // A card re-entered the head after being shown, answered, and re-rendered:
+    // the projection says the draft is not this card's, so nothing may be sent.
+    const prompts = [question('q-1', [single('Auth?', ['OAuth'])])]
+    const render = cardRender(prompts, initialQuestionDraft, 'other')
+
+    expect(render.draftValid).toBe(false)
+    expect(answerTarget(render, 'q-1')).toBeNull()
+  })
+})
+
+describe('what genuinely settles a card', () => {
+  it('settles on success — the gateway took the answer', () => {
+    expect(settlesCard(200)).toBe(true)
+  })
+
+  it('settles on an explicit already-resolved — it is no longer pending anywhere', () => {
+    expect(settlesCard(404)).toBe(true)
+  })
+
+  it('does not settle on a validation rejection — the prompt is still held, so the card stays answerable', () => {
+    // The gateway 400s a mismatched answer set WITHOUT resolving the hold;
+    // clearing here is exactly the phantom card the user sees vanish.
+    expect(settlesCard(400)).toBe(false)
+  })
+
+  it('does not settle on an auth failure or a server fault — nothing was resolved', () => {
+    expect(settlesCard(401)).toBe(false)
+    expect(settlesCard(403)).toBe(false)
+    expect(settlesCard(429)).toBe(false)
+    expect(settlesCard(500)).toBe(false)
+    expect(settlesCard(502)).toBe(false)
+  })
+
+  it('does not settle on an unknown or absent status — only a proven settlement clears a card', () => {
+    expect(settlesCard(undefined)).toBe(false)
+    expect(settlesCard(0)).toBe(false)
+    expect(settlesCard(Number.NaN)).toBe(false)
+  })
+
+  it('settles on any 2xx the gateway may grow — success is success', () => {
+    expect(settlesCard(201)).toBe(true)
+    expect(settlesCard(204)).toBe(true)
+  })
+})
+
 describe('the served deck document renders over the shared decision', () => {
   it('imports the card decision from the shared module', async () => {
     const { app } = buildApp()
@@ -272,6 +370,62 @@ describe('the served deck document renders over the shared decision', () => {
     // Pinning this keeps the prefactor honest about fixing nothing yet.
     expect(html).toMatch(/approvalPayload\.textContent = render\.payload \?\? ''/)
     expect(html).toMatch(/if \(render\.showActions \|\| render\.hold\) \{\s*questionOptions\.replaceChildren\(\)/)
+  })
+
+  it('binds every answer to its prompt through the shared decision rather than a live queue read', async () => {
+    const { app } = buildApp()
+
+    const html = await (await app.request('/')).text()
+
+    // The POST target comes from answerTarget, never from re-reading the head
+    // of the queue at send time — that live read is the cross-card defect.
+    expect(html).toContain('answerTarget')
+    const script = html.slice(html.indexOf('function renderApproval'))
+    expect(script).not.toMatch(/const current = prompts\[0\]/)
+  })
+
+  it('re-arms a rejected question card from the top rather than stranding it on a spent draft', async () => {
+    const { app } = buildApp()
+
+    const html = await (await app.request('/')).text()
+
+    const script = html.slice(html.indexOf('function renderApproval'))
+    // A rejected set leaves the card held, but its draft is spent — and a spent
+    // draft projects `hold`, which paints no options. Resetting it is what keeps
+    // the still-held card genuinely answerable rather than visible-but-inert.
+    expect(script).toMatch(
+      /if \(!settlesCard\(status\)\) \{[\s\S]{0,400}?questionDraft = initialQuestionDraft/,
+    )
+  })
+
+  it('binds the rail to the card it was painted for, not to a live read at tap time', async () => {
+    const { app } = buildApp()
+
+    const html = await (await app.request('/')).text()
+
+    const script = html.slice(html.indexOf('function renderApproval'))
+    // Deny and Ask are static DOM, so they cannot close over their card the way
+    // the option buttons do — the painted id stands in for that closure. Taking
+    // it from a live projection at click time would compare the head against
+    // itself and guard nothing, which is the very defect #62 closes.
+    expect(script).toContain('resolveCurrentPrompt(action, paintedPromptId)')
+    expect(script).not.toMatch(
+      /resolveCurrentPrompt\(action, cardRender\(/,
+    )
+  })
+
+  it('clears a card only on a genuine settlement, deciding it through the shared rule', async () => {
+    const { app } = buildApp()
+
+    const html = await (await app.request('/')).text()
+
+    // A completed round trip is not a settlement: settlesCard is what gates
+    // the local clear, so a 400 rejection leaves the card up.
+    expect(html).toContain('settlesCard')
+    const script = html.slice(html.indexOf('function renderApproval'))
+    // Both POST paths gate their local clear on the shared rule — a card is
+    // dropped only after the round trip is shown to have settled it.
+    expect(script.match(/if \(!settlesCard\(status\)\)/g)).toHaveLength(2)
   })
 
   it('reimplements none of the decision in the DOM layer', async () => {

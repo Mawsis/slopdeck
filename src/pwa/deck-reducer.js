@@ -690,6 +690,59 @@ export function cardRender(prompts, draft, shownPromptId) {
   }
 }
 
+/**
+ * Which prompt an answer may be sent against — or null when it may not be sent
+ * at all. The composing surface (the option buttons, the Allow hold) names the
+ * card it was composed against; this checks that the card is still the one the
+ * projection would answer, and hands back the id to post to.
+ *
+ * The defect this closes: the buttons close over the card as it was at render
+ * time while the POST read the *live* head of the queue, so an answer computed
+ * for prompt A could be sent against prompt B's id. Binding the answer to its
+ * own prompt makes a stale answer discardable client-side instead.
+ *
+ * Two guards, both load-bearing:
+ *
+ * - the visible card must be the one the answer was composed against, so a head
+ *   that moved between render and tap discards rather than misapplies;
+ * - the card must be answerable by *this* surface — a question draft can never
+ *   settle a permission card, and the Allow/Deny rail can never answer a
+ *   question. `draftValid` already carries the first direction; the rail checks
+ *   the kind directly, since it composes no draft to invalidate.
+ *
+ * @param {CardRender} render the projection taken at send time
+ * @param {string} composedAgainst the promptId the answer was composed against
+ * @param {{ rail?: boolean }} [options] `rail` for an Allow/Deny decision,
+ *   which carries no draft; omitted for a question answer.
+ * @returns {string | null} the promptId to post against, or null to discard
+ */
+export function answerTarget(render, composedAgainst, { rail = false } = {}) {
+  if (render.promptId === null || render.promptId !== composedAgainst) return null
+  if (rail) return render.kind === 'permission' ? render.promptId : null
+  return render.draftValid ? render.promptId : null
+}
+
+/**
+ * Whether a completed round trip actually settled the card, and so may clear it
+ * locally. Only two answers are a settlement: the gateway took the decision
+ * (2xx), or it says the prompt is already resolved (404) — both mean it is no
+ * longer held.
+ *
+ * Everything else — above all the 400 the gateway returns for an answer set
+ * that does not match the held questions — leaves the prompt open on the
+ * Gateway. Treating those as settled is what made a card vanish from the Deck
+ * while the terminal stayed blocked; leaving the card live lets the Deck
+ * correct itself from the stream instead.
+ *
+ * @param {number | undefined} status the HTTP status of the completed round trip
+ * @returns {boolean}
+ */
+export function settlesCard(status) {
+  if (typeof status !== 'number' || !Number.isFinite(status)) return false
+  if (status === 404) return true
+  return status >= 200 && status < 300
+}
+
 /** D15: long enough to stop a brush, short enough not to punish every allow. */
 export const ALLOW_HOLD_MS = 500
 
