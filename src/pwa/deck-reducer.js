@@ -533,7 +533,10 @@ export function queueBadge(prompts) {
  *   attribution: string, queueBadge: string, payload: string | null,
  *   showActions: boolean, options: readonly CardOption[],
  *   confirm: CardConfirm | null, risk: 'high' | 'routine',
- *   questions: readonly QuestionSpec[] }} CardRender the whole card as data.
+ *   questions: readonly QuestionSpec[], disconnected: boolean,
+ *   notice: string }} CardRender the whole card as data. `notice` is the card's
+ *   own user-visible line about D14's unreachable Gateway — carried as a string
+ *   rather than left to the renderer, so no label is composed in the DOM.
  *   The raw PendingPrompt is deliberately absent: a renderer that could reach
  *   back into it would be free to re-derive the decision this replaces. Only
  *   `questions` crosses, because answering feeds them to the draft reducer.
@@ -558,11 +561,20 @@ const EMPTY_CARD_RENDER = Object.freeze({
   confirm: null,
   risk: /** @type {const} */ ('routine'),
   questions: Object.freeze([]),
+  // No card is up, so there is nothing for an unreachable Gateway to disclaim —
+  // D14's deck chrome is the whole story once the takeover is hidden.
+  disconnected: false,
+  notice: '',
 })
 
 /** How much of a session id the attribution shows — enough to tell two prompts
  * from one project apart without spending the line on an opaque uuid. */
 const SESSION_LABEL_LENGTH = 8
+
+/** D14: gray reads as "gateway disconnected" everywhere on the deck, but the
+ * chrome carrying it sits *behind* the full-screen takeover — so a card that
+ * did not disclaim this itself would look ordinary while being unanswerable. */
+const DISCONNECTED_NOTICE = 'GATEWAY UNREACHABLE — RECONNECTING'
 
 /**
  * The whole Held Prompt card as one decision: what the D16 takeover displays,
@@ -584,17 +596,31 @@ const SESSION_LABEL_LENGTH = 8
  *   visible and carries no fresh content, so the renderer keeps its last frame
  *   instead of painting an empty one. A permission card never holds: it has no
  *   draft to exhaust.
+ * - `disconnected` — D14: the Gateway carrying this card's answer is
+ *   unreachable, so a committing decision cannot land. The card keeps its
+ *   content — an unreachable Gateway is not a settled prompt, and the terminal
+ *   is still blocked — but says so through `notice`. What may still be sent is
+ *   `sendable`'s call, not this one.
  *
  * @param {readonly PendingPrompt[]} prompts the pending queue, oldest first
  * @param {QuestionDraft} draft the in-progress answering draft
  * @param {string | null} shownPromptId the prompt the card currently displays
+ * @param {{ connected?: boolean }} [connection] the Gateway stream's state,
+ *   defaulting to up — a card is answerable unless the deck says otherwise.
+ *   Mirrors deckView, which takes the same flag for the same reason.
  * @returns {CardRender}
  */
-export function cardRender(prompts, draft, shownPromptId) {
+export function cardRender(prompts, draft, shownPromptId, { connected = true } = {}) {
   const card = prompts[0]
   if (card === undefined) return EMPTY_CARD_RENDER
 
   const cardChanged = card.promptId !== shownPromptId
+  // D14: a visible card owns the whole screen, so it carries its own account of
+  // an unreachable Gateway — the deck chrome that would otherwise say so is
+  // behind it. The notice rides alongside the flag rather than being rebuilt by
+  // the renderer, so the string stays the module's word like every other label.
+  const disconnected = !connected
+  const notice = disconnected ? DISCONNECTED_NOTICE : ''
   const attribution =
     card.sessionId === ''
       ? card.title
@@ -605,6 +631,8 @@ export function cardRender(prompts, draft, shownPromptId) {
     cardChanged,
     attribution,
     queueBadge: queueBadge(prompts),
+    disconnected,
+    notice,
   }
 
   if (card.kind === 'permission') {
@@ -710,6 +738,11 @@ export function cardRender(prompts, draft, shownPromptId) {
  *   question. `draftValid` already carries the first direction; the rail checks
  *   the kind directly, since it composes no draft to invalidate.
  *
+ * Connection state is deliberately *not* a guard here. A down Gateway is not a
+ * reason to discard a decision — it is a reason not to send one yet, and the
+ * two are different outcomes for the finger. `sendable` below is where that
+ * lives, so an escape to the terminal stays possible while the link is down.
+ *
  * @param {CardRender} render the projection taken at send time
  * @param {string} composedAgainst the promptId the answer was composed against
  * @param {{ rail?: boolean }} [options] `rail` for an Allow/Deny decision,
@@ -720,6 +753,31 @@ export function answerTarget(render, composedAgainst, { rail = false } = {}) {
   if (render.promptId === null || render.promptId !== composedAgainst) return null
   if (rail) return render.kind === 'permission' ? render.promptId : null
   return render.draftValid ? render.promptId : null
+}
+
+/**
+ * Whether a decision may be sent to the Gateway right now, and if not, why.
+ *
+ * D4: a Held Prompt always resolves, and falling back to the terminal is a
+ * normal outcome — never an error and never an auto-deny. So a down Gateway
+ * blocks the decisions that *commit* something (allow, deny, an answer set)
+ * but never the escape hatch: `ask` hands the prompt back to the terminal,
+ * which is exactly what a disconnected answerer needs and the one thing they
+ * must not be trapped out of. Its POST may well fail; the Gateway's own
+ * timeout then falls the prompt back anyway, which is the same outcome.
+ *
+ * `blocked` is what the renderer answers the finger with — a refusal the user
+ * can see, rather than a tap that disappears into a dead socket.
+ *
+ * @param {CardRender} render the projection taken at send time
+ * @param {string} action the decision being sent: 'allow', 'deny', 'ask', or
+ *   'answer' for a composed question answer set
+ * @returns {boolean} whether the decision may be posted now
+ */
+export function sendable(render, action) {
+  // The terminal escape is always available — that is what makes it an escape.
+  if (action === 'ask') return true
+  return !render.disconnected
 }
 
 /**

@@ -340,6 +340,48 @@
     font-family: 'VT323', ui-monospace, Menlo, monospace;
     font-size: 3vmin; color: var(--dim);
   }
+  /* A disconnected card says so above the payload, in the same gray the deck
+     uses for OFFLINE — an empty notice collapses to nothing when the Gateway
+     is reachable, so a working card carries no ghost chrome. */
+  #approval-notice {
+    font-family: 'VT323', ui-monospace, Menlo, monospace;
+    font-size: 3vmin; letter-spacing: 0.15em;
+    color: var(--bg); background: var(--offline);
+    padding: 0.5vmin 1.5vmin;
+  }
+  #approval-notice:empty { display: none; }
+  /* D14: the whole takeover goes gray while the Gateway is unreachable — the
+     border is the card's loudest edge, so leaving it prompt-colored reads as
+     live when it is not. */
+  #approval[data-disconnected='true'] { border-color: var(--offline); }
+  #approval[data-disconnected='true'] #approval-tool { color: var(--offline); }
+  #approval[data-disconnected='true'] #queue-badge { background: var(--offline); }
+  /* Controls read as unavailable rather than disappearing — the decision is
+     still the one to make, it just cannot be sent yet. */
+  #approval[data-disconnected='true'] #question-options button,
+  #approval[data-disconnected='true'] #approval-actions button {
+    color: var(--offline); border-color: var(--offline); background: var(--bg);
+    opacity: 0.6;
+  }
+  /* A tap that cannot be sent is answered anyway: the card jolts once and the
+     notice flares, so the finger is never left wondering. Paired with a haptic
+     buzz — together they are unmistakable at a docked arm's length. */
+  #approval.refused { animation: refuse-shake 320ms steps(4, end); }
+  #approval.refused #approval-notice { animation: refuse-flare 320ms steps(2, end); }
+  @keyframes refuse-shake {
+    0%, 100% { transform: translateX(0); }
+    25% { transform: translateX(-1.5vmin); }
+    75% { transform: translateX(1.5vmin); }
+  }
+  @keyframes refuse-flare {
+    0%, 100% { background: var(--offline); }
+    50% { background: var(--prompt); }
+  }
+  /* The jolt is decoration on top of the notice and the buzz, not the message
+     itself — a reduced-motion deck still gets both. */
+  @media (prefers-reduced-motion: reduce) {
+    #approval.refused { animation: none; }
+  }
   /* D13: the payload — where misreading has consequences — renders in a
      crisp real monospace, never the display fonts. */
   #approval-payload {
@@ -449,6 +491,10 @@
     <div id="queue-badge"></div>
   </div>
   <div id="approval-session"></div>
+  <!-- An unreachable Gateway shows on the card itself: the deck's OFFLINE
+       chrome sits behind this full-screen takeover and cannot be read through
+       it. Empty (and collapsed) whenever the Gateway is reachable. -->
+  <div id="approval-notice"></div>
   <pre id="approval-payload"></pre>
   <!-- Question cards (D3's flagged AskUserQuestion hack): one button per
        choice replaces the Allow/Deny rail — answering is a single tap
@@ -498,6 +544,7 @@
     reducePrompts,
     reduceQuestionDraft,
     runningCountBadge,
+    sendable,
     settlesCard,
     STRIPE_WIPE_MS,
     titleVisible,
@@ -528,6 +575,7 @@
   const approval = document.getElementById('approval')
   const approvalTool = document.getElementById('approval-tool')
   const approvalSession = document.getElementById('approval-session')
+  const approvalNotice = document.getElementById('approval-notice')
   const approvalPayload = document.getElementById('approval-payload')
   const questionOptions = document.getElementById('question-options')
   const approvalActions = document.getElementById('approval-actions')
@@ -775,10 +823,10 @@
     // the reset one — otherwise the options would show the previous card's
     // leftover step. Which card is visible never depends on the draft, so
     // deciding that first and re-projecting is the same card either way.
-    if (cardRender(prompts, questionDraft, shownPromptId).cardChanged) {
+    if (cardRender(prompts, questionDraft, shownPromptId, { connected }).cardChanged) {
       questionDraft = initialQuestionDraft
     }
-    const render = cardRender(prompts, questionDraft, shownPromptId)
+    const render = cardRender(prompts, questionDraft, shownPromptId, { connected })
     paintedPromptId = render.promptId
     if (!render.visible) {
       approval.classList.add('hidden')
@@ -792,6 +840,11 @@
     // says how many more wait behind this card (empty once the queue drains).
     approvalSession.textContent = render.attribution
     queueBadgeEl.textContent = render.queueBadge
+    // D14: the card carries its own account of an unreachable Gateway, since the
+    // deck's OFFLINE chrome is behind this takeover and cannot be read through
+    // it. The flag drives the gray through CSS; both are the projection's word.
+    approvalNotice.textContent = render.notice
+    approval.dataset.disconnected = render.disconnected ? 'true' : 'false'
     approvalActions.classList.toggle('hidden', !render.showActions)
     questionOptions.classList.toggle('hidden', render.showActions)
     paintCardBody(render)
@@ -815,6 +868,21 @@
     render()
   }
 
+  // A decision that cannot be sent is answered anyway. Every refusal — an
+  // unreachable Gateway, or a card the queue moved past — jolts the card and
+  // buzzes, so a tap never disappears into silence. The class is dropped and re-added with a
+  // reflow between so a second refused tap restarts the jolt mid-animation.
+  const REFUSE_MS = 320
+  let refuseTimer = null
+  function rejectTap() {
+    if ('vibrate' in navigator) navigator.vibrate([60, 40, 60])
+    clearTimeout(refuseTimer)
+    approval.classList.remove('refused')
+    void approval.offsetWidth
+    approval.classList.add('refused')
+    refuseTimer = setTimeout(() => approval.classList.remove('refused'), REFUSE_MS)
+  }
+
   // One resolution in flight at a time: a double tap must not answer the
   // next card in the queue with the previous card's intent.
   let resolving = false
@@ -824,12 +892,21 @@
   // would allow a command the user never looked at.
   async function resolveCurrentPrompt(action, composedAgainst) {
     if (resolving) return
-    const target = answerTarget(
-      cardRender(prompts, questionDraft, shownPromptId),
-      composedAgainst,
-      { rail: true },
-    )
-    if (target === null) return
+    const render = cardRender(prompts, questionDraft, shownPromptId, { connected })
+    const target = answerTarget(render, composedAgainst, { rail: true })
+    if (target === null) {
+      // The card the finger started on is gone. The decision is discarded
+      // rather than applied to whatever is up now — and the tap is answered.
+      rejectTap()
+      return
+    }
+    // D4: a down Gateway blocks a decision that commits something, but never
+    // the escape to the terminal — being disconnected is when that matters
+    // most. A blocked decision jolts the card instead of failing silently.
+    if (!sendable(render, action)) {
+      rejectTap()
+      return
+    }
     resolving = true
     let status
     try {
@@ -842,7 +919,10 @@
     } catch {
       // Network hiccup: leave the card up — the gateway's permission-resolved
       // event (or the 540s fallback) is the truth about whether it settled.
+      // The decision did not land, so it gets the same visible refusal as a
+      // tap against an unreachable Gateway rather than vanishing.
       resolving = false
+      rejectTap()
       return
     }
     resolving = false
@@ -862,17 +942,23 @@
   // question card puts in place of the Allow/Deny rail. Everything painted here
   // is untrusted input — textContent only, never markup.
   function paintCardBody(render) {
+    // A held frame carries no content of its own: the last answer's POST is in
+    // flight and the draft is spent, so there is nothing fresh to paint. Return
+    // before touching the body and the last frame stays exactly as it is —
+    // painting the null payload as '' is what blanked a card an event happened
+    // to re-render mid-answer. The header, notice, and rail visibility above
+    // are all still current, so only the body holds.
+    if (render.hold) return
     // Every control this paints is bound to the card being painted, so a tap
     // that lands after the head moved carries the id it was composed against
     // and is discarded rather than applied to whatever is up now.
     const composedAgainst = render.promptId
-    // A held frame carries no content of its own (`payload` null): today that
-    // paints empty, exactly as before. Holding the last frame instead is #63's
-    // change — `render.hold` is the seam it will act on.
+    // `payload` is null only on a held frame, which returned above — the ??
+    // keeps that invariant from being the only thing between a future null
+    // and the blank card this ticket closes.
     approvalPayload.textContent = render.payload ?? ''
-    // The Allow/Deny rail owns a permission card, so it has no option list; a
-    // held frame has no content to offer either — both clear it outright.
-    if (render.showActions || render.hold) {
+    // The Allow/Deny rail owns a permission card, so it has no option list.
+    if (render.showActions) {
       questionOptions.replaceChildren()
       return
     }
@@ -922,13 +1008,18 @@
   // lands on it, and an answer for one prompt must never reach another.
   function advanceDraft(action, composedAgainst) {
     if (resolving) return
-    const render = cardRender(prompts, questionDraft, shownPromptId)
+    const render = cardRender(prompts, questionDraft, shownPromptId, { connected })
     if (answerTarget(render, composedAgainst) === null) {
       // The card under the finger is gone. Repaint so the deck shows whatever
-      // is genuinely held now instead of acting on a card that has moved on.
+      // is genuinely held now instead of acting on a card that has moved on,
+      // and tell the finger its tap went nowhere.
       renderApproval()
+      rejectTap()
       return
     }
+    // Composing is local: a multiSelect toggle or a step advance sends nothing,
+    // so a down Gateway must not block building an answer up. Only the send
+    // itself is gated — answerCurrentQuestion below is where that happens.
     questionDraft = reduceQuestionDraft(render.questions, questionDraft, action)
     const complete = draftAnswers(render.questions, questionDraft)
     if (complete !== null) {
@@ -948,11 +1039,20 @@
   // against prompt B's identifier.
   async function answerCurrentQuestion(body, composedAgainst) {
     if (resolving) return
-    const target = answerTarget(cardRender(prompts, questionDraft, shownPromptId), composedAgainst)
+    const render = cardRender(prompts, questionDraft, shownPromptId, { connected })
+    const target = answerTarget(render, composedAgainst)
     if (target === null) {
       // The answer belongs to a card that is no longer up — discard it and
       // repaint, rather than settling someone else's prompt with it.
       renderApproval()
+      rejectTap()
+      return
+    }
+    // D4: the composed answer set needs the Gateway, but ASK IN TERMINAL is the
+    // Fallback and always goes — an answerer on a down link must never be
+    // trapped into deciding on the phone.
+    if (!sendable(render, body.ask === true ? 'ask' : 'answer')) {
+      rejectTap()
       return
     }
     resolving = true
@@ -967,7 +1067,10 @@
     } catch {
       // Network hiccup: leave the card up — the gateway's question-resolved
       // event (or the 540s fallback) is the truth about whether it settled.
+      // The answer did not land, so the tap is refused visibly rather than
+      // leaving the answerer unsure whether it went through.
       resolving = false
+      rejectTap()
       return
     }
     resolving = false
@@ -1003,8 +1106,14 @@
   allowButton.addEventListener('pointerdown', (pointer) => {
     // The hold is composed against the card under the finger when it lands;
     // the completed hold answers that card or nothing at all.
-    const started = cardRender(prompts, questionDraft, shownPromptId)
+    const started = cardRender(prompts, questionDraft, shownPromptId, { connected })
     if (started.kind !== 'permission' || resolving || allowHoldTimer !== null) return
+    // A charge that can never complete is worse than no charge: refuse the hold
+    // up front while the Gateway is down, so the bar never fills into nothing.
+    if (!sendable(started, 'allow')) {
+      rejectTap()
+      return
+    }
     const composedAgainst = started.promptId
     pointer.preventDefault()
     // Touch pointers get implicit capture, which would keep the charge alive
@@ -1109,16 +1218,22 @@
       probing = false
     }
 
+    // Both edges repaint the takeover as well as the deck behind it: the card
+    // is a projection of the connection too, so it disclaims the Gateway the
+    // moment the link drops and becomes answerable again the moment it
+    // returns — no reload, no re-pairing.
     source.onopen = () => {
       connected = true
       status.textContent = 'connected'
       render()
+      renderApproval()
       loadDeckConfig(token)
     }
     source.onerror = () => {
       connected = false
       status.textContent = 'disconnected — retrying'
       render()
+      renderApproval()
       dropRejectedToken()
     }
     source.addEventListener('prompt', onDeckEvent)

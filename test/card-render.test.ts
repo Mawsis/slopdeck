@@ -6,6 +6,7 @@ import {
   initialQuestionDraft,
   reducePrompts,
   reduceQuestionDraft,
+  sendable,
   settlesCard,
   type PendingPrompt,
   type QuestionSpec,
@@ -253,6 +254,99 @@ describe('card render decision', () => {
     expect(render.visible).toBe(true)
     expect(render.hold).toBe(true)
   })
+
+  // #63's headline defect, end to end at the seam: the final answer is posted,
+  // and while that POST is in flight an unrelated event lands and re-renders.
+  it('still holds when an event arrives mid-answer — a queued prompt behind the head cannot blank the card', () => {
+    const questions = [single('Auth?', ['OAuth', 'API key'])]
+    const prompts = [question('q-1', questions)]
+
+    // The last choice is tapped: the draft is spent and the answer's POST is
+    // in flight, so the card is holding its last frame.
+    const exhausted = reduceQuestionDraft(questions, initialQuestionDraft, {
+      type: 'tap',
+      choice: 'OAuth',
+    })
+    expect(cardRender(prompts, exhausted, 'q-1').hold).toBe(true)
+
+    // A second prompt arrives behind the head — the visible card is unchanged,
+    // so the draft is not reset and the frame must still hold rather than
+    // re-project through the exhausted draft as an empty card.
+    const withQueued = reducePrompts(prompts, {
+      type: 'permission',
+      promptId: 'p-2',
+      sessionId: 's2',
+      title: 'other',
+      tool: 'Bash',
+      detail: 'ls',
+    })
+    const during = cardRender(withQueued, exhausted, 'q-1')
+
+    expect(during.promptId).toBe('q-1')
+    expect(during.cardChanged).toBe(false)
+    expect(during.hold).toBe(true)
+    // The badge still updates — chrome outside the held body stays current.
+    expect(during.queueBadge).toBe('+1 QUEUED')
+  })
+})
+
+// #63: the card is an object being looked at. A down stream must show on the
+// card itself, and a tap against one must answer the finger rather than fail
+// into silence — the projection decides both.
+describe('a card under a down stream', () => {
+  it('reports a live card as connected and answerable — the default is a working stream', () => {
+    const render = cardRender([permission('p-1')], initialQuestionDraft, 'p-1')
+
+    expect(render.disconnected).toBe(false)
+    expect(render.notice).toBe('')
+  })
+
+  it('marks the card disconnected and says so on the card itself', () => {
+    const render = cardRender([permission('p-1')], initialQuestionDraft, 'p-1', {
+      connected: false,
+    })
+
+    expect(render.visible).toBe(true)
+    expect(render.disconnected).toBe(true)
+    // The card carries its own account of why a tap will not land — the deck's
+    // OFFLINE chrome is behind the takeover and cannot be read through it.
+    expect(render.notice).toBe('GATEWAY UNREACHABLE — RECONNECTING')
+  })
+
+  it('keeps painting the held prompt while disconnected — the decision is still the one to make', () => {
+    const prompts = [question('q-1', [single('Auth?', ['OAuth', 'API key'])])]
+
+    const render = cardRender(prompts, initialQuestionDraft, 'q-1', { connected: false })
+
+    // A down stream is not a settled prompt: the terminal is still blocked, so
+    // the card keeps its content and its choices rather than emptying out.
+    expect(render.payload).toBe('Auth?')
+    expect(render.options).toEqual([
+      { choice: 'OAuth', selected: false },
+      { choice: 'API key', selected: false },
+    ])
+  })
+
+  it('reconnecting restores an answerable card without anything else changing', () => {
+    const prompts = [permission('p-1')]
+
+    const down = cardRender(prompts, initialQuestionDraft, 'p-1', { connected: false })
+    const back = cardRender(prompts, initialQuestionDraft, 'p-1', { connected: true })
+
+    expect(down.disconnected).toBe(true)
+    expect(back.disconnected).toBe(false)
+    expect(back.notice).toBe('')
+    // Nothing but the connection facts differ — no reload, no re-arming.
+    expect({ ...down, disconnected: false, notice: '' }).toEqual(back)
+  })
+
+  it('carries no disconnected notice when there is no card to carry it', () => {
+    const render = cardRender(initialPrompts, initialQuestionDraft, null, { connected: false })
+
+    expect(render.visible).toBe(false)
+    expect(render.notice).toBe('')
+    expect(render.disconnected).toBe(false)
+  })
 })
 
 describe('binding an answer to the prompt it was composed against', () => {
@@ -305,6 +399,16 @@ describe('binding an answer to the prompt it was composed against', () => {
     expect(answerTarget(cardRender(prompts, initialQuestionDraft, 'q-1'), 'q-1', { rail: true })).toBeNull()
   })
 
+  // #63: an unreachable Gateway is not a reason to *discard* a decision — it is
+  // a reason not to send one yet. Binding stays the binding question, so a card
+  // still names its target while the link is down; `sendable` decides the rest.
+  it('still binds an answer to its card while the Gateway is unreachable — discarding is a different question', () => {
+    const prompts = [question('q-1', [single('Auth?', ['OAuth'])])]
+    const render = cardRender(prompts, initialQuestionDraft, 'q-1', { connected: false })
+
+    expect(answerTarget(render, 'q-1')).toBe('q-1')
+  })
+
   it('discards an answer composed against a card whose draft is stale even where the id still matches', () => {
     // A card re-entered the head after being shown, answered, and re-rendered:
     // the projection says the draft is not this card's, so nothing may be sent.
@@ -313,6 +417,33 @@ describe('binding an answer to the prompt it was composed against', () => {
 
     expect(render.draftValid).toBe(false)
     expect(answerTarget(render, 'q-1')).toBeNull()
+  })
+})
+
+describe('what may be sent while the Gateway is unreachable', () => {
+  const up = () => cardRender([permission('p-1')], initialQuestionDraft, 'p-1')
+  const down = () =>
+    cardRender([permission('p-1')], initialQuestionDraft, 'p-1', { connected: false })
+
+  it('sends every decision while the Gateway is reachable', () => {
+    for (const action of ['allow', 'deny', 'ask', 'answer']) {
+      expect(sendable(up(), action)).toBe(true)
+    }
+  })
+
+  it('blocks the committing decisions while the Gateway is unreachable', () => {
+    // Allow, Deny, and a composed answer set all settle the hold — none of them
+    // can reach a Gateway that is down, so the tap is refused visibly instead.
+    expect(sendable(down(), 'allow')).toBe(false)
+    expect(sendable(down(), 'deny')).toBe(false)
+    expect(sendable(down(), 'answer')).toBe(false)
+  })
+
+  // D4: "Never auto-deny." Falling back to the terminal is a normal outcome,
+  // and being disconnected is exactly when the answerer needs that escape —
+  // refusing it would trap them into deciding on a phone that cannot answer.
+  it('always sends the terminal escape — a disconnected answerer must never be trapped on the phone', () => {
+    expect(sendable(down(), 'ask')).toBe(true)
   })
 })
 
@@ -360,16 +491,102 @@ describe('the served deck document renders over the shared decision', () => {
     expect(html).toMatch(/import\s*\{[\s\S]*?\bcardRender\b[\s\S]*?\}\s*from\s*'\/deck-reducer\.js'/)
   })
 
-  it('still blanks a held frame — holding the last frame is #63, not this refactor', async () => {
+  it('holds the last painted frame rather than painting a held one empty', async () => {
     const { app } = buildApp()
 
     const html = await (await app.request('/')).text()
 
-    // `hold` is the seam #63 will act on, but the painter must behave exactly
-    // as it did before: a null payload paints empty and the options clear.
-    // Pinning this keeps the prefactor honest about fixing nothing yet.
-    expect(html).toMatch(/approvalPayload\.textContent = render\.payload \?\? ''/)
-    expect(html).toMatch(/if \(render\.showActions \|\| render\.hold\) \{\s*questionOptions\.replaceChildren\(\)/)
+    const script = html.slice(html.indexOf('function paintCardBody'))
+    // A held frame is the answer's POST in flight: the painter returns before
+    // touching the body at all, so the last frame stays exactly as it is.
+    // Falling through to paint a null payload is what blanked the card.
+    expect(script).toMatch(/if \(render\.hold\) return/)
+    // The early return must come before anything that writes the body — a
+    // hold that painted first and returned after would blank it just the same.
+    const painter = script.slice(0, script.indexOf('questionOptions.replaceChildren'))
+    expect(painter.indexOf('if (render.hold) return')).toBeLessThan(
+      painter.indexOf('approvalPayload.textContent'),
+    )
+    // The rail-owns-no-options clear no longer doubles as the hold path.
+    expect(script).not.toMatch(/render\.showActions \|\| render\.hold/)
+  })
+
+  it('paints the disconnected notice from the projection rather than deciding it in the DOM', async () => {
+    const { app } = buildApp()
+
+    const html = await (await app.request('/')).text()
+
+    // The card says the stream is down on the card itself — the deck's OFFLINE
+    // chrome sits behind the takeover and cannot be read through it.
+    expect(html).toContain('approval-notice')
+    const script = html.slice(html.indexOf('function renderApproval'))
+    expect(script).toContain('render.notice')
+    expect(script).toContain('render.disconnected')
+    // The string and the decision both come from the shared module.
+    expect(script).not.toContain('GATEWAY UNREACHABLE')
+  })
+
+  it('projects the card against the live connection state, so reconnecting repaints it', async () => {
+    const { app } = buildApp()
+
+    const html = await (await app.request('/')).text()
+
+    // Every card projection is taken with the stream's state, and the connect
+    // handlers repaint the card — so the card recovers without a reload.
+    const script = html.slice(html.indexOf('function renderApproval'))
+    expect(script).toMatch(/cardRender\(prompts, questionDraft, shownPromptId, \{ connected \}\)/)
+    expect(script.match(/cardRender\(prompts, questionDraft, shownPromptId(?!, \{ connected \})/g)).toBeNull()
+    // onopen/onerror both repaint the takeover, not just the deck behind it.
+    const connectScript = html.slice(html.indexOf('function connect('))
+    expect(connectScript).toMatch(/source\.onopen = \(\) => \{[\s\S]{0,300}?renderApproval\(\)/)
+    expect(connectScript).toMatch(/source\.onerror = \(\) => \{[\s\S]{0,300}?renderApproval\(\)/)
+  })
+
+  it('answers a tap on a down stream with unmistakable feedback rather than silence', async () => {
+    const { app } = buildApp()
+
+    const html = await (await app.request('/')).text()
+
+    const script = html.slice(html.indexOf('function renderApproval'))
+    // A refused tap buzzes and jolts the card — the finger gets a reply either
+    // way, rather than a decision that vanishes into a dead socket.
+    expect(script).toContain('function rejectTap')
+    expect(script).toMatch(/function rejectTap\(\) \{[\s\S]{0,200}?navigator\.vibrate/)
+    expect(script).toMatch(/function rejectTap\(\) \{[\s\S]{0,300}?classList\.add\('refused'\)/)
+    // Every path that can refuse a send gives the same reply.
+    expect(script.match(/rejectTap\(\)/g)?.length).toBeGreaterThanOrEqual(4)
+  })
+
+  it('gates only the sending of a decision on the Gateway, never the composing of one', async () => {
+    const { app } = buildApp()
+
+    const html = await (await app.request('/')).text()
+
+    const script = html.slice(html.indexOf('function renderApproval'))
+    // Both send paths ask the shared rule before posting — plus the Allow hold,
+    // which refuses up front rather than charging a bar that fills into nothing.
+    expect(script.match(/if \(!sendable\(/g)?.length).toBe(3)
+    // advanceDraft only composes — a multiSelect toggle posts nothing, so a
+    // down Gateway must not stop the answerer building their set up.
+    const advance = script.slice(
+      script.indexOf('function advanceDraft'),
+      script.indexOf('async function answerCurrentQuestion'),
+    )
+    expect(advance).toContain('reduceQuestionDraft')
+    expect(advance).not.toContain('sendable')
+  })
+
+  it('lets the terminal escape through while the Gateway is unreachable, per D4', async () => {
+    const { app } = buildApp()
+
+    const html = await (await app.request('/')).text()
+
+    const script = html.slice(html.indexOf('function renderApproval'))
+    // The question card's ASK is sent as `ask`, so sendable exempts it; the
+    // rail passes its own action through for the same reason. Never auto-deny
+    // means never trapping the answerer on a phone that cannot answer.
+    expect(script).toMatch(/sendable\(render, body\.ask === true \? 'ask' : 'answer'\)/)
+    expect(script).toMatch(/sendable\(render, action\)/)
   })
 
   it('binds every answer to its prompt through the shared decision rather than a live queue read', async () => {
