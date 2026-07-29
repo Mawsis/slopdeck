@@ -299,6 +299,84 @@ describe('PWA shell', () => {
     expect(html).toContain('sessionId')
   })
 
+  it('attributes the card by project first: the name at heading scale and full brightness, the session tag subordinate', async () => {
+    const { app } = buildApp()
+
+    const html = await (await app.request('/')).text()
+
+    // Both halves come from the reducer — the page composes no label of its own,
+    // so the separator and the truncation policy are not the DOM's to invent.
+    expect(html).toContain('render.project')
+    expect(html).toContain('render.sessionTag')
+    expect(html).not.toContain('render.attribution')
+    // Untrusted project names reach the DOM through textContent only.
+    expect(html).toMatch(/approvalProject\.textContent = render\.project/)
+    expect(html).toMatch(/approvalSessionTag\.textContent = render\.sessionTag/)
+    expect(html).toContain('id="approval-project"')
+    expect(html).toContain('id="approval-session-tag"')
+    // The project reads at card-heading scale, at full brightness — the least
+    // noticeable element is the wrong place for the answer to "which project is
+    // asking me?". It is clamped rather than a bare vmin so it stays under the
+    // payload on a tablet; the arithmetic is pinned by its own test below.
+    expect(html).toMatch(/#approval-project\s*{[^}]*font-size:\s*clamp\(/)
+    expect(html).toMatch(/#approval-project\s*{[^}]*color:\s*#fff/)
+    // The session tag stays dim; that it also stays *smaller* than the project
+    // at every viewport is pinned by the size-ordering test below.
+    expect(html).toMatch(/#approval-session-tag\s*{[^}]*color:\s*var\(--dim\)/)
+    // A long project name must degrade rather than push the card around.
+    expect(html).toMatch(/#approval-project\s*{[^}]*text-overflow:\s*ellipsis/)
+    // An absent session id collapses its tag rather than leaving a stray
+    // separator or an empty gap on the line. The project collapses too, so a
+    // titleless prompt leaves no orphan flex gap where a name would have been.
+    expect(html).toMatch(
+      /#approval-project:empty,\s*#approval-session-tag:empty\s*{\s*display:\s*none/,
+    )
+  })
+
+  it('keeps the payload the most prominent read at every viewport — promoted attribution never outgrows the command', async () => {
+    const { app } = buildApp()
+
+    const html = await (await app.request('/')).text()
+
+    // Both sizes are clamps, so comparing the declarations by eye is not enough:
+    // a bare vmin that looks smaller on a docked phone can overtake the payload
+    // on a tablet, where vmin is large enough to clear the payload's own ceiling.
+    // Resolve both and compare them across the range of decks the PWA can land
+    // on — a phone in portrait through a desk tablet.
+    const sizeOf = (id: string): string => {
+      const rule = new RegExp(`#${id}\\s*{[^}]*font-size:\\s*([^;]+);`).exec(html)
+      if (rule === null) throw new Error(`no font-size found for #${id}`)
+      return rule[1]!.trim()
+    }
+    // Resolves the two CSS length forms these rules use — `clamp(a, b, c)` and a
+    // bare `Nvmin` — against a viewport, in px at a 16px root.
+    const resolve = (size: string, vmin: number): number => {
+      const term = (value: string): number =>
+        value.endsWith('vmin')
+          ? (Number.parseFloat(value) / 100) * vmin
+          : Number.parseFloat(value) * 16
+      const clamped = /^clamp\(([^,]+),([^,]+),([^)]+)\)$/.exec(size)
+      if (clamped === null) return term(size)
+      const [min, preferred, max] = [clamped[1]!, clamped[2]!, clamped[3]!].map((part) =>
+        term(part.trim()),
+      )
+      return Math.min(Math.max(min!, preferred!), max!)
+    }
+
+    const payload = sizeOf('approval-payload')
+    const project = sizeOf('approval-project')
+    const sessionTag = sizeOf('approval-session-tag')
+
+    for (const vmin of [360, 390, 430, 525, 600, 700, 800, 900, 1024]) {
+      // The command is where misreading has consequences (D13) — it outranks
+      // the label saying who is asking, on every deck.
+      expect(resolve(project, vmin)).toBeLessThan(resolve(payload, vmin))
+      // ...and the hash, which only separates two sessions in one project,
+      // stays subordinate to the project name it qualifies.
+      expect(resolve(sessionTag, vmin)).toBeLessThan(resolve(project, vmin))
+    }
+  })
+
   it('renders a question card on the same takeover: choices as tap targets, ask-in-terminal escape, answers over plain HTTP', async () => {
     const { app } = buildApp()
 

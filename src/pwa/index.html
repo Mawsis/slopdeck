@@ -336,10 +336,45 @@
     padding: 0 1vmin;
   }
   #queue-badge:empty { display: none; }
+  /* The two halves sit on one baseline so the tag reads as a suffix of the
+     name rather than a second line of chrome. min-width:0 lets the project
+     shrink into its ellipsis instead of forcing the tag off the card. */
   #approval-session {
-    font-family: 'VT323', ui-monospace, Menlo, monospace;
-    font-size: 3vmin; color: var(--dim);
+    display: flex; align-items: baseline; gap: 1.5vmin; min-width: 0;
   }
+  /* Promoted to heading scale and full brightness: a Held Prompt may come from
+     a different Session than the one the Deck renders large, so the project must
+     name itself where the eye lands, not in the dimmest corner of the card. */
+  #approval-project {
+    font-family: 'VT323', ui-monospace, Menlo, monospace;
+    /* Card-heading scale, but clamped against the payload's own clamp rather
+       than set to the tool head's bare 3.5vmin: a fixed vmin that reads well on
+       a docked phone overtakes the payload on a tablet, where vmin is large
+       enough to clear the payload's ceiling. The command is where misreading
+       has consequences (D13), so it stays the biggest thing on the card at
+       every size the deck can land on — pinned by test, not by eye. */
+    font-size: clamp(0.85rem, 2.9vmin, 1.45rem); letter-spacing: 0.1em; color: #fff;
+    /* A monorepo-length name degrades to an ellipsis rather than wrapping the
+       header or pushing the payload down — the card is a fixed takeover. */
+    min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  /* Subordinate by design: the hash only disambiguates two Sessions within one
+     project, which is the rarer question. Kept below the project's scale and in
+     the ambient dim, and collapsed entirely when the prompt carries no session
+     id so no stray separator or gap is left behind. */
+  #approval-session-tag {
+    font-family: 'VT323', ui-monospace, Menlo, monospace;
+    /* Clamped for the same reason as the project, one rung below it: the
+       subordination has to hold at every viewport, not just the one it was
+       eyeballed at. */
+    font-size: clamp(0.7rem, 2.3vmin, 1.1rem); letter-spacing: 0.15em; color: var(--dim);
+    flex: none; white-space: nowrap;
+  }
+  /* Either half collapses when it has nothing to say, so a prompt with no
+     session id — or no title — leaves no orphan flex gap where the missing
+     half would have sat. */
+  #approval-project:empty,
+  #approval-session-tag:empty { display: none; }
   /* A disconnected card says so above the payload, in the same gray the deck
      uses for OFFLINE — an empty notice collapses to nothing when the Gateway
      is reachable, so a working card carries no ghost chrome. */
@@ -490,7 +525,14 @@
     <div id="approval-tool"></div>
     <div id="queue-badge"></div>
   </div>
-  <div id="approval-session"></div>
+  <!-- Attribution: the project name answers "which project is asking me?" and
+       is sized to be read at a glance, because the Deck renders one Session
+       large while this prompt may have come from another. The session tag only
+       tells two Sessions in one project apart, so it stays subordinate. -->
+  <div id="approval-session">
+    <span id="approval-project"></span>
+    <span id="approval-session-tag"></span>
+  </div>
   <!-- An unreachable Gateway shows on the card itself: the deck's OFFLINE
        chrome sits behind this full-screen takeover and cannot be read through
        it. Empty (and collapsed) whenever the Gateway is reachable. -->
@@ -574,7 +616,8 @@
   const alertFlash = document.getElementById('alert-flash')
   const approval = document.getElementById('approval')
   const approvalTool = document.getElementById('approval-tool')
-  const approvalSession = document.getElementById('approval-session')
+  const approvalProject = document.getElementById('approval-project')
+  const approvalSessionTag = document.getElementById('approval-session-tag')
   const approvalNotice = document.getElementById('approval-notice')
   const approvalPayload = document.getElementById('approval-payload')
   const questionOptions = document.getElementById('question-options')
@@ -836,9 +879,14 @@
     }
     approval.classList.remove('hidden')
     approvalTool.textContent = render.heading
-    // The session label tells two prompts from one project apart; the badge
-    // says how many more wait behind this card (empty once the queue drains).
-    approvalSession.textContent = render.attribution
+    // The project names who is asking — a held prompt may come from a Session
+    // other than the one the deck renders large, so the card says so itself.
+    // The tag tells two prompts from one project apart (empty, and collapsed,
+    // when the prompt carries no session id); the badge says how many more wait
+    // behind this card (empty once the queue drains). Both are untrusted input
+    // and reach the DOM through textContent only.
+    approvalProject.textContent = render.project
+    approvalSessionTag.textContent = render.sessionTag
     queueBadgeEl.textContent = render.queueBadge
     // D14: the card carries its own account of an unreachable Gateway, since the
     // deck's OFFLINE chrome is behind this takeover and cannot be read through

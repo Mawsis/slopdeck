@@ -180,8 +180,11 @@ token, so a forced rebrand is an asset swap, not a refactor.
 - Concurrent prompts (any sessions): FIFO queue on the deck, one rendered at a time,
   queue-depth badge. The badge counts what waits *behind* the visible card (`+N QUEUED`) —
   the takeover itself already announces the first prompt — and disappears when nothing waits.
-  Cards carry a session label (`title · sessionId prefix`) so two sessions in one project
-  are tellable apart.
+  Cards attribute themselves in two tiers: the project name at card-heading scale and full
+  brightness — the deck renders one session large, but a held prompt may come from another,
+  so the card names its own project rather than leaning on the chrome behind it — with the
+  `sessionId` prefix small and dim beside it, so two sessions in one project stay tellable
+  apart. Attribution never outweighs the payload, which remains the card's primary read.
 - Approval surfaces always show `tool_name` and the salient `tool_input` (command text,
   file path) — no blind approvals.
 - All slopdeck state is in-memory; a gateway restart loses only ticker history and any

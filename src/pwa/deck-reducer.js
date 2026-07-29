@@ -530,13 +530,23 @@ export function queueBadge(prompts) {
  * @typedef {{ visible: boolean, hold: boolean,
  *   promptId: string | null, kind: 'permission' | 'question' | null,
  *   cardChanged: boolean, draftValid: boolean, heading: string,
- *   attribution: string, queueBadge: string, payload: string | null,
+ *   project: string, sessionTag: string,
+ *   queueBadge: string, payload: string | null,
  *   showActions: boolean, options: readonly CardOption[],
  *   confirm: CardConfirm | null, risk: 'high' | 'routine',
  *   questions: readonly QuestionSpec[], disconnected: boolean,
  *   notice: string }} CardRender the whole card as data. `notice` is the card's
  *   own user-visible line about D14's unreachable Gateway — carried as a string
  *   rather than left to the renderer, so no label is composed in the DOM.
+ *   Attribution crosses as two fields rather than one composed line, because the
+ *   two halves are not equally load-bearing: the Deck renders one Session large
+ *   but a held prompt may come from another, so `project` answers "which project
+ *   is asking me?" and is sized to be read at a glance, while `sessionTag` only
+ *   tells two Sessions in one project apart and stays subordinate. Splitting
+ *   them here rather than in the DOM keeps the join — and the separator that
+ *   would come with it — out of the renderer. `sessionTag` is empty when the
+ *   prompt carries no session id; both are whole, since truncating a long
+ *   project name is a layout concern the projection has no viewport to judge.
  *   The raw PendingPrompt is deliberately absent: a renderer that could reach
  *   back into it would be free to re-derive the decision this replaces. Only
  *   `questions` crosses, because answering feeds them to the draft reducer.
@@ -553,7 +563,8 @@ const EMPTY_CARD_RENDER = Object.freeze({
   cardChanged: false,
   draftValid: false,
   heading: '',
-  attribution: '',
+  project: '',
+  sessionTag: '',
   queueBadge: '',
   payload: null,
   showActions: false,
@@ -567,9 +578,9 @@ const EMPTY_CARD_RENDER = Object.freeze({
   notice: '',
 })
 
-/** How much of a session id the attribution shows — enough to tell two prompts
+/** How much of a session id the session tag shows — enough to tell two prompts
  * from one project apart without spending the line on an opaque uuid. */
-const SESSION_LABEL_LENGTH = 8
+const SESSION_TAG_LENGTH = 8
 
 /** D14: gray reads as "gateway disconnected" everywhere on the deck, but the
  * chrome carrying it sits *behind* the full-screen takeover — so a card that
@@ -621,15 +632,17 @@ export function cardRender(prompts, draft, shownPromptId, { connected = true } =
   // the renderer, so the string stays the module's word like every other label.
   const disconnected = !connected
   const notice = disconnected ? DISCONNECTED_NOTICE : ''
-  const attribution =
-    card.sessionId === ''
-      ? card.title
-      : `${card.title} · ${card.sessionId.slice(0, SESSION_LABEL_LENGTH)}`
+  // The project name is the card's own answer to "which project is asking me?"
+  // — the Deck renders one Session large, but this prompt may have come from
+  // another, so the card cannot lean on the chrome behind it. The session tag
+  // rides alongside for the rarer case of two Sessions in one project.
+  const sessionTag = card.sessionId === '' ? '' : card.sessionId.slice(0, SESSION_TAG_LENGTH)
   const base = {
     visible: true,
     promptId: card.promptId,
     cardChanged,
-    attribution,
+    project: card.title,
+    sessionTag,
     queueBadge: queueBadge(prompts),
     disconnected,
     notice,

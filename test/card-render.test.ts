@@ -71,7 +71,11 @@ describe('card render decision', () => {
     expect(render.kind).toBe('permission')
     expect(render.heading).toBe('▲ Bash')
     expect(render.payload).toBe('rm -rf build')
-    expect(render.attribution).toBe('my-app · session-')
+    // Attribution splits so the renderer can size the two halves apart: the
+    // project answers "which project is asking me?" and gets card-heading
+    // scale; the session prefix only disambiguates two sessions in one project.
+    expect(render.project).toBe('my-app')
+    expect(render.sessionTag).toBe('session-')
     // The Allow/Deny rail belongs to permission cards; the option list does not.
     expect(render.showActions).toBe(true)
     expect(render.options).toEqual([])
@@ -84,14 +88,61 @@ describe('card render decision', () => {
     expect(render.risk).toBe('high')
   })
 
-  it('omits the session suffix from the attribution when the prompt carries no session id', () => {
+  it('omits the session tag when the prompt carries no session id — the project still names itself', () => {
     const render = cardRender(
       [permission('p-1', { sessionId: '' })],
       initialQuestionDraft,
       null,
     )
 
-    expect(render.attribution).toBe('my-app')
+    expect(render.project).toBe('my-app')
+    expect(render.sessionTag).toBe('')
+  })
+
+  it('attributes a question card the same way — a held prompt names its project whichever kind it is', () => {
+    const render = cardRender(
+      [question('q-1', [single('Auth?', ['OAuth', 'API key'])])],
+      initialQuestionDraft,
+      null,
+    )
+
+    expect(render.project).toBe('my-app')
+    expect(render.sessionTag).toBe('session-')
+  })
+
+  it('keeps two sessions in one project tellable apart through the session tag alone', () => {
+    const one = cardRender(
+      [permission('p-1', { sessionId: 'aaaaaaaa-1111' })],
+      initialQuestionDraft,
+      null,
+    )
+    const two = cardRender(
+      [permission('p-2', { sessionId: 'bbbbbbbb-2222' })],
+      initialQuestionDraft,
+      null,
+    )
+
+    expect(one.project).toBe(two.project)
+    expect(one.sessionTag).not.toBe(two.sessionTag)
+  })
+
+  it('carries the project name whole — truncation is the renderer\'s business, not the projection\'s', () => {
+    const longName = 'a-very-long-monorepo-package-name-that-would-overrun-the-card'
+
+    const render = cardRender(
+      [permission('p-1', { title: longName })],
+      initialQuestionDraft,
+      null,
+    )
+
+    expect(render.project).toBe(longName)
+  })
+
+  it('shows nothing to attribute on an empty queue', () => {
+    const render = cardRender(initialPrompts, initialQuestionDraft, null)
+
+    expect(render.project).toBe('')
+    expect(render.sessionTag).toBe('')
   })
 
   it('projects a question card at the draft step: the question as payload, choices as options, no rail', () => {
