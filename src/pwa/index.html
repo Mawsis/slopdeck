@@ -336,9 +336,86 @@
     padding: 0 1vmin;
   }
   #queue-badge:empty { display: none; }
+  /* The two halves sit on one baseline so the tag reads as a suffix of the
+     name rather than a second line of chrome. min-width:0 lets the project
+     shrink into its ellipsis instead of forcing the tag off the card. */
   #approval-session {
+    display: flex; align-items: baseline; gap: 1.5vmin; min-width: 0;
+  }
+  /* Promoted to heading scale and full brightness: a Held Prompt may come from
+     a different Session than the one the Deck renders large, so the project must
+     name itself where the eye lands, not in the dimmest corner of the card. */
+  #approval-project {
     font-family: 'VT323', ui-monospace, Menlo, monospace;
-    font-size: 3vmin; color: var(--dim);
+    /* Card-heading scale, but clamped against the payload's own clamp rather
+       than set to the tool head's bare 3.5vmin: a fixed vmin that reads well on
+       a docked phone overtakes the payload on a tablet, where vmin is large
+       enough to clear the payload's ceiling. The command is where misreading
+       has consequences (D13), so it stays the biggest thing on the card at
+       every size the deck can land on — pinned by test, not by eye. */
+    font-size: clamp(0.85rem, 2.9vmin, 1.45rem); letter-spacing: 0.1em; color: #fff;
+    /* A monorepo-length name degrades to an ellipsis rather than wrapping the
+       header or pushing the payload down — the card is a fixed takeover. */
+    min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  /* Subordinate by design: the hash only disambiguates two Sessions within one
+     project, which is the rarer question. Kept below the project's scale and in
+     the ambient dim, and collapsed entirely when the prompt carries no session
+     id so no stray separator or gap is left behind. */
+  #approval-session-tag {
+    font-family: 'VT323', ui-monospace, Menlo, monospace;
+    /* Clamped for the same reason as the project, one rung below it: the
+       subordination has to hold at every viewport, not just the one it was
+       eyeballed at. */
+    font-size: clamp(0.7rem, 2.3vmin, 1.1rem); letter-spacing: 0.15em; color: var(--dim);
+    flex: none; white-space: nowrap;
+  }
+  /* Either half collapses when it has nothing to say, so a prompt with no
+     session id — or no title — leaves no orphan flex gap where the missing
+     half would have sat. */
+  #approval-project:empty,
+  #approval-session-tag:empty { display: none; }
+  /* A disconnected card says so above the payload, in the same gray the deck
+     uses for OFFLINE — an empty notice collapses to nothing when the Gateway
+     is reachable, so a working card carries no ghost chrome. */
+  #approval-notice {
+    font-family: 'VT323', ui-monospace, Menlo, monospace;
+    font-size: 3vmin; letter-spacing: 0.15em;
+    color: var(--bg); background: var(--offline);
+    padding: 0.5vmin 1.5vmin;
+  }
+  #approval-notice:empty { display: none; }
+  /* D14: the whole takeover goes gray while the Gateway is unreachable — the
+     border is the card's loudest edge, so leaving it prompt-colored reads as
+     live when it is not. */
+  #approval[data-disconnected='true'] { border-color: var(--offline); }
+  #approval[data-disconnected='true'] #approval-tool { color: var(--offline); }
+  #approval[data-disconnected='true'] #queue-badge { background: var(--offline); }
+  /* Controls read as unavailable rather than disappearing — the decision is
+     still the one to make, it just cannot be sent yet. */
+  #approval[data-disconnected='true'] #question-options button,
+  #approval[data-disconnected='true'] #approval-actions button {
+    color: var(--offline); border-color: var(--offline); background: var(--bg);
+    opacity: 0.6;
+  }
+  /* A tap that cannot be sent is answered anyway: the card jolts once and the
+     notice flares, so the finger is never left wondering. Paired with a haptic
+     buzz — together they are unmistakable at a docked arm's length. */
+  #approval.refused { animation: refuse-shake 320ms steps(4, end); }
+  #approval.refused #approval-notice { animation: refuse-flare 320ms steps(2, end); }
+  @keyframes refuse-shake {
+    0%, 100% { transform: translateX(0); }
+    25% { transform: translateX(-1.5vmin); }
+    75% { transform: translateX(1.5vmin); }
+  }
+  @keyframes refuse-flare {
+    0%, 100% { background: var(--offline); }
+    50% { background: var(--prompt); }
+  }
+  /* The jolt is decoration on top of the notice and the buzz, not the message
+     itself — a reduced-motion deck still gets both. */
+  @media (prefers-reduced-motion: reduce) {
+    #approval.refused { animation: none; }
   }
   /* D13: the payload — where misreading has consequences — renders in a
      crisp real monospace, never the display fonts. */
@@ -448,7 +525,18 @@
     <div id="approval-tool"></div>
     <div id="queue-badge"></div>
   </div>
-  <div id="approval-session"></div>
+  <!-- Attribution: the project name answers "which project is asking me?" and
+       is sized to be read at a glance, because the Deck renders one Session
+       large while this prompt may have come from another. The session tag only
+       tells two Sessions in one project apart, so it stays subordinate. -->
+  <div id="approval-session">
+    <span id="approval-project"></span>
+    <span id="approval-session-tag"></span>
+  </div>
+  <!-- An unreachable Gateway shows on the card itself: the deck's OFFLINE
+       chrome sits behind this full-screen takeover and cannot be read through
+       it. Empty (and collapsed) whenever the Gateway is reachable. -->
+  <div id="approval-notice"></div>
   <pre id="approval-payload"></pre>
   <!-- Question cards (D3's flagged AskUserQuestion hack): one button per
        choice replaces the Allow/Deny rail — answering is a single tap
@@ -468,10 +556,12 @@
   import {
     allowHoldMs,
     ambientShift,
+    answerTarget,
     bubbleLine,
     bubbleVerb,
     bubbleVerbLine,
     bubbleVisible,
+    cardRender,
     clawdPose,
     clawdSprite,
     completionAlert,
@@ -491,12 +581,13 @@
     handshakeWave,
     localEventTime,
     pulseColon,
-    queueBadge,
     reduceBubble,
     reduceDeck,
     reducePrompts,
     reduceQuestionDraft,
     runningCountBadge,
+    sendable,
+    settlesCard,
     STRIPE_WIPE_MS,
     titleVisible,
     VERB_CYCLE_MS,
@@ -525,7 +616,9 @@
   const alertFlash = document.getElementById('alert-flash')
   const approval = document.getElementById('approval')
   const approvalTool = document.getElementById('approval-tool')
-  const approvalSession = document.getElementById('approval-session')
+  const approvalProject = document.getElementById('approval-project')
+  const approvalSessionTag = document.getElementById('approval-session-tag')
+  const approvalNotice = document.getElementById('approval-notice')
   const approvalPayload = document.getElementById('approval-payload')
   const questionOptions = document.getElementById('question-options')
   const approvalActions = document.getElementById('approval-actions')
@@ -546,9 +639,9 @@
   let bubbleState = initialBubble
   let deckToken = null
   let connected = false
-  // Threshold and VAPID key are the gateway's to decide — defaults hold only
+  // The alert threshold is the gateway's to decide — the default holds only
   // until the first /api/deck-config fetch succeeds.
-  let deckConfig = { alertThresholdMs: undefined, vapidPublicKey: null }
+  let deckConfig = { alertThresholdMs: undefined }
 
   // D17: the transition overlay. Which choreography (if any) a repaint earns
   // is deckTransition's call, judged on before/after state signatures — the
@@ -651,7 +744,8 @@
   setInterval(render, 500)
 
   // D11: one full-saturation boundary flash + a haptic tap, then stillness.
-  // The hidden-deck channel is the gateway's push — nothing to do here.
+  // This is the only alert channel — a deck nobody is looking at stays silent,
+  // since the off-deck push channel was removed in #57.
   function fireDoneAlert() {
     alertFlash.classList.remove('firing')
     void alertFlash.offsetWidth // restart the animation for back-to-back alerts
@@ -756,43 +850,59 @@
   // committed answers so far). Reset whenever the top card changes — a
   // half-answered multi-question call must not bleed into the next card.
   let questionDraft = initialQuestionDraft
+  // The card the rail was last painted for. The Allow/Deny/Ask buttons are
+  // static DOM rather than rebuilt per card, so they cannot close over their
+  // card the way the option buttons do — this is that closure, written down.
+  // A decision taken on the rail is composed against whatever was last painted
+  // under the finger, never against a live read at the moment of the tap.
+  let paintedPromptId = null
   // The takeover exists to be answered — its Clawd is always the alarmed one.
   approvalClawd.setAttribute('src', clawdSprite('alarmed'))
+  // The DOM layer is a painter over cardRender: every decision about what the
+  // card shows — and whether the draft still belongs to it — is made in the
+  // shared module and merely applied here.
   function renderApproval() {
-    const current = prompts[0]
-    if (current === undefined) {
+    // A changed card resets the draft, so the projection must be taken against
+    // the reset one — otherwise the options would show the previous card's
+    // leftover step. Which card is visible never depends on the draft, so
+    // deciding that first and re-projecting is the same card either way.
+    if (cardRender(prompts, questionDraft, shownPromptId, { connected }).cardChanged) {
+      questionDraft = initialQuestionDraft
+    }
+    const render = cardRender(prompts, questionDraft, shownPromptId, { connected })
+    paintedPromptId = render.promptId
+    if (!render.visible) {
       approval.classList.add('hidden')
       shownPromptId = null
       cancelAllowHold()
       return
     }
-    // Card changed: reset the draft BEFORE rendering so options reflect the
-    // new card's first question, not the previous card's leftover step.
-    const cardChanged = current.promptId !== shownPromptId
-    if (cardChanged) questionDraft = initialQuestionDraft
     approval.classList.remove('hidden')
-    const isQuestion = current.kind === 'question'
-    approvalTool.textContent = isQuestion ? '? QUESTION' : '▲ ' + current.tool
-    // The session label tells two prompts from one project apart; the badge
-    // says how many more wait behind this card (empty once the queue drains).
-    approvalSession.textContent =
-      current.title + (current.sessionId ? ' · ' + current.sessionId.slice(0, 8) : '')
-    queueBadgeEl.textContent = queueBadge(prompts)
-    approvalActions.classList.toggle('hidden', isQuestion)
-    questionOptions.classList.toggle('hidden', !isQuestion)
-    if (isQuestion) {
-      renderQuestionStep(current)
-    } else {
-      // Command text is untrusted input — textContent only, never markup.
-      approvalPayload.textContent = current.detail
-    }
-    if (cardChanged) {
-      shownPromptId = current.promptId
+    approvalTool.textContent = render.heading
+    // The project names who is asking — a held prompt may come from a Session
+    // other than the one the deck renders large, so the card says so itself.
+    // The tag tells two prompts from one project apart (empty, and collapsed,
+    // when the prompt carries no session id); the badge says how many more wait
+    // behind this card (empty once the queue drains). Both are untrusted input
+    // and reach the DOM through textContent only.
+    approvalProject.textContent = render.project
+    approvalSessionTag.textContent = render.sessionTag
+    queueBadgeEl.textContent = render.queueBadge
+    // D14: the card carries its own account of an unreachable Gateway, since the
+    // deck's OFFLINE chrome is behind this takeover and cannot be read through
+    // it. The flag drives the gray through CSS; both are the projection's word.
+    approvalNotice.textContent = render.notice
+    approval.dataset.disconnected = render.disconnected ? 'true' : 'false'
+    approvalActions.classList.toggle('hidden', !render.showActions)
+    questionOptions.classList.toggle('hidden', render.showActions)
+    paintCardBody(render)
+    if (render.cardChanged) {
+      shownPromptId = render.promptId
       // A hold begun on the previous card must not keep charging over this
       // one — the finger is now resting on a different question.
       cancelAllowHold()
-      // D11: prompt arrival always alerts — this is the in-page channel; the
-      // service worker covers the backgrounded one.
+      // D11: prompt arrival always alerts. The takeover card and this tap are
+      // the whole alert — there is no backgrounded channel behind them (#57).
       if ('vibrate' in navigator) navigator.vibrate([200, 80, 200])
     }
   }
@@ -806,80 +916,131 @@
     render()
   }
 
+  // A decision that cannot be sent is answered anyway. Every refusal — an
+  // unreachable Gateway, or a card the queue moved past — jolts the card and
+  // buzzes, so a tap never disappears into silence. The class is dropped and re-added with a
+  // reflow between so a second refused tap restarts the jolt mid-animation.
+  const REFUSE_MS = 320
+  let refuseTimer = null
+  function rejectTap() {
+    if ('vibrate' in navigator) navigator.vibrate([60, 40, 60])
+    clearTimeout(refuseTimer)
+    approval.classList.remove('refused')
+    void approval.offsetWidth
+    approval.classList.add('refused')
+    refuseTimer = setTimeout(() => approval.classList.remove('refused'), REFUSE_MS)
+  }
+
   // One resolution in flight at a time: a double tap must not answer the
   // next card in the queue with the previous card's intent.
   let resolving = false
-  async function resolveCurrentPrompt(action) {
-    const current = prompts[0]
-    if (current === undefined || resolving) return
+  // A rail decision is bound to the card it was taken against: `composedAgainst`
+  // is the promptId the finger started its hold (or tap) on, and answerTarget
+  // discards the decision outright if the head has moved since. Sending it
+  // would allow a command the user never looked at.
+  async function resolveCurrentPrompt(action, composedAgainst) {
+    if (resolving) return
+    const render = cardRender(prompts, questionDraft, shownPromptId, { connected })
+    const target = answerTarget(render, composedAgainst, { rail: true })
+    if (target === null) {
+      // The card the finger started on is gone. The decision is discarded
+      // rather than applied to whatever is up now — and the tap is answered.
+      rejectTap()
+      return
+    }
+    // D4: a down Gateway blocks a decision that commits something, but never
+    // the escape to the terminal — being disconnected is when that matters
+    // most. A blocked decision jolts the card instead of failing silently.
+    if (!sendable(render, action)) {
+      rejectTap()
+      return
+    }
     resolving = true
+    let status
     try {
-      await fetch('/api/prompts/' + encodeURIComponent(current.promptId) + '/resolution', {
+      const response = await fetch('/api/prompts/' + encodeURIComponent(target) + '/resolution', {
         method: 'POST',
         headers: { Authorization: 'Bearer ' + deckToken, 'Content-Type': 'application/json' },
         body: JSON.stringify({ action }),
       })
+      status = response.status
     } catch {
       // Network hiccup: leave the card up — the gateway's permission-resolved
       // event (or the 540s fallback) is the truth about whether it settled.
+      // The decision did not land, so it gets the same visible refusal as a
+      // tap against an unreachable Gateway rather than vanishing.
       resolving = false
+      rejectTap()
       return
     }
     resolving = false
-    // Drop the card locally on any completed round trip: 200 settled it here,
-    // 404 means it settled elsewhere — either way it is no longer pending.
-    prompts = reducePrompts(prompts, { type: 'permission-resolved', promptId: current.promptId })
+    // A completed round trip is not a settlement. Only a taken decision (2xx)
+    // or an explicit already-resolved (404) means the prompt is no longer held;
+    // a rejection leaves it open on the gateway, so the card must stay up and
+    // answerable rather than vanish while the terminal is still blocked.
+    if (!settlesCard(status)) {
+      renderApproval()
+      return
+    }
+    prompts = reducePrompts(prompts, { type: 'permission-resolved', promptId: target })
     renderApproval()
   }
 
-  // Render the question the draft is currently on: its text and its options.
-  // A single AskUserQuestion call may hold several questions — we step through
-  // them one at a time (the gateway answers the whole set at once), so the
-  // card shows questions[step], not a flat field.
-  function renderQuestionStep(card) {
-    const questions = Array.isArray(card.questions) ? card.questions : []
-    const spec = questions[questionDraft.step]
-    if (spec === undefined) {
-      // Every question answered — the POST is in flight; hold the last frame.
-      approvalPayload.textContent = ''
+  // Paint the projected card body: the payload line, plus the choice buttons a
+  // question card puts in place of the Allow/Deny rail. Everything painted here
+  // is untrusted input — textContent only, never markup.
+  function paintCardBody(render) {
+    // A held frame carries no content of its own: the last answer's POST is in
+    // flight and the draft is spent, so there is nothing fresh to paint. Return
+    // before touching the body and the last frame stays exactly as it is —
+    // painting the null payload as '' is what blanked a card an event happened
+    // to re-render mid-answer. The header, notice, and rail visibility above
+    // are all still current, so only the body holds.
+    if (render.hold) return
+    // Every control this paints is bound to the card being painted, so a tap
+    // that lands after the head moved carries the id it was composed against
+    // and is discarded rather than applied to whatever is up now.
+    const composedAgainst = render.promptId
+    // `payload` is null only on a held frame, which returned above — the ??
+    // keeps that invariant from being the only thing between a future null
+    // and the blank card this ticket closes.
+    approvalPayload.textContent = render.payload ?? ''
+    // The Allow/Deny rail owns a permission card, so it has no option list.
+    if (render.showActions) {
       questionOptions.replaceChildren()
       return
     }
-    // Untrusted input — textContent only, never markup. Prefix multi-question
-    // calls with a step counter so the answerer knows more remain.
-    const progress = questions.length > 1 ? '(' + (questionDraft.step + 1) + '/' + questions.length + ') ' : ''
-    const label = spec.header ? spec.header + ' — ' + spec.question : spec.question
-    approvalPayload.textContent = progress + label
-    const options = Array.isArray(spec.options) ? spec.options : []
-    const buttons = options.map((choice) => {
+    const buttons = render.options.map((option) => {
       const button = document.createElement('button')
       button.type = 'button'
-      button.textContent = choice
+      button.textContent = option.choice
       // On a multiSelect step, a tap toggles and stays; the picked ones read
       // as pressed so the finger knows the set so far.
-      if (spec.multiSelect && questionDraft.selected.includes(choice)) {
+      if (option.selected) {
         button.setAttribute('aria-pressed', 'true')
         button.classList.add('selected')
       }
-      button.addEventListener('click', () => advanceDraft(card, { type: 'tap', choice }))
+      button.addEventListener('click', () =>
+        advanceDraft({ type: 'tap', choice: option.choice }, composedAgainst),
+      )
       return button
     })
     // multiSelect needs an explicit commit — a set of one tap is not the
     // answer; CONFIRM advances the step (disabled while nothing is chosen).
-    if (spec.multiSelect) {
+    if (render.confirm !== null) {
       const confirm = document.createElement('button')
       confirm.type = 'button'
       confirm.id = 'question-confirm'
-      confirm.textContent = 'CONFIRM' + (questionDraft.selected.length ? ' (' + questionDraft.selected.length + ')' : '')
-      confirm.disabled = questionDraft.selected.length === 0
-      confirm.addEventListener('click', () => advanceDraft(card, { type: 'confirm' }))
+      confirm.textContent = render.confirm.label
+      confirm.disabled = render.confirm.disabled
+      confirm.addEventListener('click', () => advanceDraft({ type: 'confirm' }, composedAgainst))
       buttons.push(confirm)
     }
     const ask = document.createElement('button')
     ask.type = 'button'
     ask.id = 'question-ask'
     ask.textContent = 'ASK IN TERMINAL'
-    ask.addEventListener('click', () => answerCurrentQuestion({ ask: true }))
+    ask.addEventListener('click', () => answerCurrentQuestion({ ask: true }, composedAgainst))
     buttons.push(ask)
     questionOptions.replaceChildren(...buttons)
   }
@@ -887,41 +1048,93 @@
   // A tap or confirm feeds the draft reducer. When every question has an
   // answer the complete set posts at once; until then we re-render the next
   // step. multiSelect toggles re-render in place (still same step).
-  function advanceDraft(card, action) {
+  //
+  // `composedAgainst` is the promptId this button was drawn for, closed over at
+  // render time. The projection is read live, and a draft the projection no
+  // longer considers this card's is dropped rather than folded into it: the
+  // head can move between the render that drew the button and the tap that
+  // lands on it, and an answer for one prompt must never reach another.
+  function advanceDraft(action, composedAgainst) {
     if (resolving) return
-    const questions = Array.isArray(card.questions) ? card.questions : []
-    questionDraft = reduceQuestionDraft(questions, questionDraft, action)
-    const complete = draftAnswers(questions, questionDraft)
+    const render = cardRender(prompts, questionDraft, shownPromptId, { connected })
+    if (answerTarget(render, composedAgainst) === null) {
+      // The card under the finger is gone. Repaint so the deck shows whatever
+      // is genuinely held now instead of acting on a card that has moved on,
+      // and tell the finger its tap went nowhere.
+      renderApproval()
+      rejectTap()
+      return
+    }
+    // Composing is local: a multiSelect toggle or a step advance sends nothing,
+    // so a down Gateway must not block building an answer up. Only the send
+    // itself is gated — answerCurrentQuestion below is where that happens.
+    questionDraft = reduceQuestionDraft(render.questions, questionDraft, action)
+    const complete = draftAnswers(render.questions, questionDraft)
     if (complete !== null) {
-      answerCurrentQuestion({ answers: complete })
+      answerCurrentQuestion({ answers: complete }, composedAgainst)
       return
     }
     renderApproval()
   }
 
   // Post the assembled answer set (or the ask-in-terminal escape hatch) to the
-  // held question. Shares the single-resolution-in-flight guard — a double tap
-  // must not answer the next card with this card's intent.
-  async function answerCurrentQuestion(body) {
-    const current = prompts[0]
-    if (current === undefined || current.kind !== 'question' || resolving) return
+  // question it was composed against. Shares the single-resolution-in-flight
+  // guard — a double tap must not answer the next card with this card's intent.
+  //
+  // The target is the card the answer was composed against, not a live read of
+  // the head: answerTarget discards the answer entirely if the queue moved on
+  // between composing and sending, so an answer for prompt A can never be sent
+  // against prompt B's identifier.
+  async function answerCurrentQuestion(body, composedAgainst) {
+    if (resolving) return
+    const render = cardRender(prompts, questionDraft, shownPromptId, { connected })
+    const target = answerTarget(render, composedAgainst)
+    if (target === null) {
+      // The answer belongs to a card that is no longer up — discard it and
+      // repaint, rather than settling someone else's prompt with it.
+      renderApproval()
+      rejectTap()
+      return
+    }
+    // D4: the composed answer set needs the Gateway, but ASK IN TERMINAL is the
+    // Fallback and always goes — an answerer on a down link must never be
+    // trapped into deciding on the phone.
+    if (!sendable(render, body.ask === true ? 'ask' : 'answer')) {
+      rejectTap()
+      return
+    }
     resolving = true
+    let status
     try {
-      await fetch('/api/questions/' + encodeURIComponent(current.promptId) + '/answer', {
+      const response = await fetch('/api/questions/' + encodeURIComponent(target) + '/answer', {
         method: 'POST',
         headers: { Authorization: 'Bearer ' + deckToken, 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
       })
+      status = response.status
     } catch {
       // Network hiccup: leave the card up — the gateway's question-resolved
       // event (or the 540s fallback) is the truth about whether it settled.
+      // The answer did not land, so the tap is refused visibly rather than
+      // leaving the answerer unsure whether it went through.
       resolving = false
+      rejectTap()
       return
     }
     resolving = false
-    // Drop the card locally on any completed round trip: 200 settled it here,
-    // 404 means it settled elsewhere — either way it is no longer pending.
-    prompts = reducePrompts(prompts, { type: 'question-resolved', promptId: current.promptId })
+    // A completed round trip is not a settlement. The gateway 400s an answer
+    // set that does not match the held questions WITHOUT resolving the hold —
+    // clearing on that is the phantom card: gone from the deck, still blocking
+    // the terminal. Only a taken answer (2xx) or an explicit already-resolved
+    // (404) clears it; anything else leaves the card live to be re-answered.
+    if (!settlesCard(status)) {
+      // The draft is spent, so reset it — the card is still held and must be
+      // answerable from the top rather than stuck on a step past its end.
+      questionDraft = initialQuestionDraft
+      renderApproval()
+      return
+    }
+    prompts = reducePrompts(prompts, { type: 'question-resolved', promptId: target })
     renderApproval()
   }
 
@@ -939,8 +1152,17 @@
     allowButton.classList.remove('charging')
   }
   allowButton.addEventListener('pointerdown', (pointer) => {
-    const current = prompts[0]
-    if (current === undefined || resolving || allowHoldTimer !== null) return
+    // The hold is composed against the card under the finger when it lands;
+    // the completed hold answers that card or nothing at all.
+    const started = cardRender(prompts, questionDraft, shownPromptId, { connected })
+    if (started.kind !== 'permission' || resolving || allowHoldTimer !== null) return
+    // A charge that can never complete is worse than no charge: refuse the hold
+    // up front while the Gateway is down, so the bar never fills into nothing.
+    if (!sendable(started, 'allow')) {
+      rejectTap()
+      return
+    }
+    const composedAgainst = started.promptId
     pointer.preventDefault()
     // Touch pointers get implicit capture, which would keep the charge alive
     // after the finger slides off the button — release it so pointerleave
@@ -948,15 +1170,16 @@
     if (allowButton.hasPointerCapture?.(pointer.pointerId)) {
       allowButton.releasePointerCapture(pointer.pointerId)
     }
-    const holdMs = allowHoldMs(current.risk)
+    const holdMs = allowHoldMs(started.risk)
     allowButton.style.setProperty('--hold-ms', holdMs + 'ms')
     allowButton.classList.add('charging')
     allowHoldPointerId = pointer.pointerId
     allowHoldTimer = setTimeout(() => {
       cancelAllowHold()
-      // The card may have settled elsewhere mid-hold; a completed hold must
-      // never answer a card it wasn't started on.
-      if (prompts[0]?.promptId === current.promptId) resolveCurrentPrompt('allow')
+      // The card may have settled elsewhere mid-hold; resolveCurrentPrompt
+      // binds on the card the hold started against and discards it otherwise,
+      // so a completed hold can never allow a command nobody looked at.
+      resolveCurrentPrompt('allow', composedAgainst)
     }, holdMs)
   })
   // Releasing early, sliding off, or losing the pointer resets the bar —
@@ -970,18 +1193,22 @@
   // A long press must charge the bar, not summon a context menu.
   allowButton.addEventListener('contextmenu', (menu) => menu.preventDefault())
 
-  document.getElementById('approve-deny').addEventListener('click', () => resolveCurrentPrompt('deny'))
-  document.getElementById('approve-ask').addEventListener('click', () => resolveCurrentPrompt('ask'))
-
-  function vapidKeyBytes(base64url) {
-    const padded = base64url + '='.repeat((4 - (base64url.length % 4)) % 4)
-    const raw = atob(padded.replace(/-/g, '+').replace(/_/g, '/'))
-    return Uint8Array.from(raw, (char) => char.charCodeAt(0))
+  // Deny and Ask settle instantly, but they bind to the card that was painted
+  // under the finger — not to a live read at click time, which would always
+  // agree with itself and guard nothing. A stream event landing between the
+  // paint and the click must not turn a deny of one command into a deny of
+  // another; `paintedPromptId` is what makes that discardable.
+  function railDecision(action) {
+    resolveCurrentPrompt(action, paintedPromptId)
   }
+  document.getElementById('approve-deny').addEventListener('click', () => railDecision('deny'))
+  document.getElementById('approve-ask').addEventListener('click', () => railDecision('ask'))
 
-  // Subscriptions live in gateway memory, so every (re)connect re-fetches the
-  // config and re-registers. Any failure leaves in-page alerts intact.
-  async function registerPush(token) {
+  // The gateway owns the alert threshold and the pause bit, so every
+  // (re)connect re-fetches them. The service worker is registered alongside —
+  // it only makes the deck installable; there is no push channel behind it
+  // (#57). Any failure here leaves the in-page alert path intact.
+  async function loadDeckConfig(token) {
     try {
       const response = await fetch('/api/deck-config', {
         headers: { Authorization: 'Bearer ' + token },
@@ -994,21 +1221,11 @@
         state = reduceDeck(state, { type: 'mode', paused: deckConfig.paused === true })
         render()
       }
-      if (!deckConfig.vapidPublicKey) return
-      if (!('serviceWorker' in navigator) || !('PushManager' in window)) return
-      const registration = await navigator.serviceWorker.register('/sw.js', { type: 'module' })
-      const subscription = await registration.pushManager.subscribe({
-        userVisibleOnly: true,
-        applicationServerKey: vapidKeyBytes(deckConfig.vapidPublicKey),
-      })
-      await fetch('/api/push/subscriptions', {
-        method: 'POST',
-        headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
-        body: JSON.stringify(subscription),
-      })
+      if (!('serviceWorker' in navigator)) return
+      await navigator.serviceWorker.register('/sw.js', { type: 'module' })
     } catch {
-      // Notification permission denied, or push unsupported — the deck still
-      // flashes while visible; only the locked-screen channel is lost.
+      // An unsupported or blocked service worker costs the deck nothing but
+      // installability — the live view and its alerts run off the SSE stream.
     }
   }
 
@@ -1049,16 +1266,22 @@
       probing = false
     }
 
+    // Both edges repaint the takeover as well as the deck behind it: the card
+    // is a projection of the connection too, so it disclaims the Gateway the
+    // moment the link drops and becomes answerable again the moment it
+    // returns — no reload, no re-pairing.
     source.onopen = () => {
       connected = true
       status.textContent = 'connected'
       render()
-      registerPush(token)
+      renderApproval()
+      loadDeckConfig(token)
     }
     source.onerror = () => {
       connected = false
       status.textContent = 'disconnected — retrying'
       render()
+      renderApproval()
       dropRejectedToken()
     }
     source.addEventListener('prompt', onDeckEvent)

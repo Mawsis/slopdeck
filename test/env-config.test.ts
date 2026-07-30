@@ -62,8 +62,8 @@ describe('env config', () => {
     )
   })
 
-  it('defaults the alert threshold to 45s and honors an override', () => {
-    expect(loadConfigFromEnv(validEnv).alertThresholdMs).toBe(45_000)
+  it('defaults the alert threshold to 10s and honors an override', () => {
+    expect(loadConfigFromEnv(validEnv).alertThresholdMs).toBe(10_000)
     expect(
       loadConfigFromEnv({ ...validEnv, SLOPDECK_ALERT_THRESHOLD_MS: '90000' }).alertThresholdMs,
     ).toBe(90_000)
@@ -103,50 +103,58 @@ describe('env config', () => {
     expect(loadConfigFromEnv({ ...validEnv, SLOPDECK_LOCAL_MINT: '1' }).localMint).toBe(true)
   })
 
-  it('enables hosted mint with an explicit per-IP rate limit and ephemeral TTL', () => {
+  it('enables hosted mint with an explicit per-IP rate limit, ephemeral TTL, and workspace ceiling', () => {
     const config = loadConfigFromEnv({
       ...validEnv,
       SLOPDECK_HOSTED_MINT: '1',
       SLOPDECK_MINT_RATE_MAX: '5',
       SLOPDECK_MINT_RATE_WINDOW_MS: '60000',
       SLOPDECK_EPHEMERAL_TTL_MS: '86400000',
+      SLOPDECK_MAX_WORKSPACES: '250',
     })
 
     expect(config.hostedMint).toEqual({
       rateLimit: { max: 5, windowMs: 60_000 },
       ephemeralTtlMs: 86_400_000,
+      maxWorkspaces: 250,
     })
   })
 
-  it('runs without VAPID keys — push disabled, deck alerts still work', () => {
-    expect(loadConfigFromEnv(validEnv).vapid).toBeUndefined()
+  it('defaults the workspace ceiling so a hosted gateway is never unbounded by omission', () => {
+    // The ceiling exists to stop a traffic spike exhausting the host, so the
+    // protection has to be on for an operator who sets no extra variables.
+    const config = loadConfigFromEnv({ ...validEnv, SLOPDECK_HOSTED_MINT: '1' })
+
+    expect(config.hostedMint?.maxWorkspaces).toBe(1_000)
   })
 
-  it('loads the VAPID trio when fully configured', () => {
-    const config = loadConfigFromEnv({
+  it('rejects a malformed workspace ceiling, naming the variable', () => {
+    for (const bad of ['many', '-1', '0', '1.5']) {
+      expect(() =>
+        loadConfigFromEnv({ ...validEnv, SLOPDECK_HOSTED_MINT: '1', SLOPDECK_MAX_WORKSPACES: bad }),
+      ).toThrow(/SLOPDECK_MAX_WORKSPACES/)
+    }
+  })
+
+  it('ignores stale VAPID vars entirely — the push subsystem is gone (#57)', () => {
+    // A self-hoster upgrading in place still has the trio in their .env. The
+    // removed loader threw on a partial trio, so "ignored" has to mean loading
+    // to exactly the same config as if they were never set — not just dropping
+    // the field.
+    const withStaleVapid = loadConfigFromEnv({
       ...validEnv,
       SLOPDECK_VAPID_PUBLIC_KEY: 'pub-key',
       SLOPDECK_VAPID_PRIVATE_KEY: 'priv-key',
       SLOPDECK_VAPID_SUBJECT: 'mailto:owner@example.com',
     })
 
-    expect(config.vapid).toEqual({
-      publicKey: 'pub-key',
-      privateKey: 'priv-key',
-      subject: 'mailto:owner@example.com',
-    })
+    expect(withStaleVapid).toEqual(loadConfigFromEnv(validEnv))
+    expect(withStaleVapid).not.toHaveProperty('vapid')
   })
 
-  it('fails fast on a partial VAPID trio, naming what is missing', () => {
+  it('boots on a partial VAPID trio, which used to be a fatal misconfiguration (#57)', () => {
     expect(() =>
       loadConfigFromEnv({ ...validEnv, SLOPDECK_VAPID_PUBLIC_KEY: 'pub-key' }),
-    ).toThrow(/SLOPDECK_VAPID_PRIVATE_KEY/)
-    expect(() =>
-      loadConfigFromEnv({
-        ...validEnv,
-        SLOPDECK_VAPID_PUBLIC_KEY: 'pub-key',
-        SLOPDECK_VAPID_PRIVATE_KEY: 'priv-key',
-      }),
-    ).toThrow(/SLOPDECK_VAPID_SUBJECT/)
+    ).not.toThrow()
   })
 })

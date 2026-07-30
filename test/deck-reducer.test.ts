@@ -3,11 +3,13 @@ import {
   ambientShift,
   completionAlert,
   deckView,
+  DEFAULT_ALERT_THRESHOLD_MS,
   firstRunHint,
   formatElapsed,
   formatTimeOfDay,
   initialDeckState,
   localEventTime,
+  MAX_ALERT_AGE_MS,
   reduceDeck,
   runningCountBadge,
   runningSessionCount,
@@ -349,7 +351,7 @@ describe('completion alerts', () => {
       type: 'stop',
       sessionId: 's1',
       title: 'my-app',
-      at: 20_000,
+      at: 13_000,
     })
 
     expect(alert).toBeNull()
@@ -399,7 +401,7 @@ describe('completion alerts', () => {
       type: 'stop',
       sessionId: 's1',
       title: 'my-app',
-      at: 45_000,
+      at: DEFAULT_ALERT_THRESHOLD_MS,
     })
 
     expect(alert).toMatchObject({ channel: 'push' })
@@ -443,6 +445,29 @@ describe('completion alerts', () => {
 
     expect(completionAlert(running, stop, { now: 600_000 })).toBeNull()
     expect(completionAlert(running, stop, { now: 62_000 })).not.toBeNull()
+  })
+
+  /**
+   * Staleness is receipt-age; the alert threshold is turn-duration. Since #61
+   * both constants read 10s, so nothing about a coincidence stops a future tidy
+   * from aliasing one to the other. The literals below are deliberate: written
+   * symbolically, this test would follow the constant wherever it moved and pass
+   * against any value — including a widened window that quietly re-pings old
+   * news. The turn runs 60s, far past any plausible threshold, so only the age
+   * gate can decide the outcome.
+   */
+  it('gates a replayed stop on receipt age alone, at a 10s window', () => {
+    expect(MAX_ALERT_AGE_MS).toBe(10_000)
+    const running = reduceDeck(initialDeckState, {
+      type: 'prompt',
+      sessionId: 's1',
+      title: 'my-app',
+      at: 0,
+    })
+    const stop = { type: 'stop', sessionId: 's1', title: 'my-app', at: 60_000 } as const
+
+    expect(completionAlert(running, stop, { now: 70_000 })).not.toBeNull()
+    expect(completionAlert(running, stop, { now: 70_001 })).toBeNull()
   })
 
   it('ignores non-stop events', () => {

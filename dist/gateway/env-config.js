@@ -17,13 +17,6 @@ function loadHostedMint(env) {
     };
 }
 const DEFAULT_PORT = 8484;
-function requireVar(env, name) {
-    const value = env[name];
-    if (value === undefined || value === '') {
-        throw new Error(`missing required environment variable ${name}`);
-    }
-    return value;
-}
 function loadMillisVar(env, name, fallback) {
     const raw = env[name];
     if (raw === undefined || raw === '')
@@ -33,26 +26,6 @@ function loadMillisVar(env, name, fallback) {
         throw new Error(`${name} must be a positive integer of milliseconds, got ${raw}`);
     }
     return millis;
-}
-/** All-or-nothing: a partial trio is a misconfiguration, not "push disabled". */
-function loadVapid(env) {
-    const names = [
-        'SLOPDECK_VAPID_PUBLIC_KEY',
-        'SLOPDECK_VAPID_PRIVATE_KEY',
-        'SLOPDECK_VAPID_SUBJECT',
-    ];
-    const present = names.filter((name) => env[name] !== undefined && env[name] !== '');
-    if (present.length === 0)
-        return undefined;
-    if (present.length < names.length) {
-        const missing = names.filter((name) => !present.includes(name));
-        throw new Error(`incomplete VAPID configuration — missing ${missing.join(', ')}`);
-    }
-    return {
-        publicKey: requireVar(env, 'SLOPDECK_VAPID_PUBLIC_KEY'),
-        privateKey: requireVar(env, 'SLOPDECK_VAPID_PRIVATE_KEY'),
-        subject: requireVar(env, 'SLOPDECK_VAPID_SUBJECT'),
-    };
 }
 export function loadConfigFromEnv(env) {
     // The two static tokens are now optional and all-or-nothing: both present
@@ -82,7 +55,6 @@ export function loadConfigFromEnv(env) {
         port,
         alertThresholdMs: loadMillisVar(env, 'SLOPDECK_ALERT_THRESHOLD_MS', DEFAULT_ALERT_THRESHOLD_MS),
         questionTimeoutMs: loadMillisVar(env, 'SLOPDECK_QUESTION_TIMEOUT_MS', DEFAULT_QUESTION_TIMEOUT_MS),
-        vapid: loadVapid(env),
         hostedMint: loadHostedMint(env),
         localMint: env.SLOPDECK_LOCAL_MINT === '1' || env.SLOPDECK_LOCAL_MINT === 'true',
         dbPath: env.SLOPDECK_DB_PATH === undefined || env.SLOPDECK_DB_PATH === '' ? undefined : env.SLOPDECK_DB_PATH,

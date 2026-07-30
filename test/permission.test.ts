@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { buildApp, DECK_TOKEN, HOOK_TOKEN } from './helpers.ts'
 
 /** Opens a deck SSE stream and reads frames until `predicate` matches. */
@@ -348,71 +348,19 @@ describe('permission hold contract', () => {
     await deck.close()
   })
 
-  it('always alerts on prompt arrival — a held prompt broadcasts a push carrying the payload', async () => {
-    const sendPush = vi.fn<(sub: unknown, payload: string) => Promise<void>>(() => Promise.resolve())
-    const { app } = buildApp({ alerts: { sendPush } })
+  it('holds a prompt with no notification delivery of any kind (#57)', async () => {
+    const { app } = buildApp()
     const deck = await openDeck(app)
-    await app.request('/api/push/subscriptions', {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${DECK_TOKEN}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        endpoint: 'https://push.example.com/sub/1',
-        keys: { p256dh: 'p256dh-key', auth: 'auth-key' },
-      }),
-    })
 
     const hookResponse = postPermission(app)
     const promptId = /"promptId":"([^"]+)"/.exec(await deck.readUntil('event: permission'))![1]!
 
-    expect(sendPush).toHaveBeenCalledTimes(1)
-    expect(JSON.parse(sendPush.mock.calls[0]![1])).toEqual({
-      kind: 'permission',
-      title: 'my-app',
-      tool: 'Bash',
-      detail: 'rm -rf build',
-    })
-
+    // The takeover card on the deck IS the alert. The Web Push fan-out that
+    // used to accompany it is gone — it leaked one workspace's project name
+    // to every paired phone on the gateway.
     await resolvePrompt(app, promptId, 'ask')
     await hookResponse
     await deck.close()
-  })
-
-  it('keeps the arrival push notification-sized — a full payload would bust the ~4KB Web Push cap', async () => {
-    const sendPush = vi.fn<(sub: unknown, payload: string) => Promise<void>>(() => Promise.resolve())
-    const { app } = buildApp({ alerts: { sendPush }, permissionTimeoutMs: 30 })
-    const deck = await openDeck(app)
-    await app.request('/api/push/subscriptions', {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${DECK_TOKEN}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        endpoint: 'https://push.example.com/sub/1',
-        keys: { p256dh: 'p256dh-key', auth: 'auth-key' },
-      }),
-    })
-
-    await postPermission(app, permissionPayload({ tool_input: { command: 'x'.repeat(100_000) } }))
-
-    expect(sendPush).toHaveBeenCalledTimes(1)
-    // The full payload lives on the card; the push only needs to say "come look".
-    expect(sendPush.mock.calls[0]![1].length).toBeLessThan(1_000)
-    await deck.close()
-  })
-
-  it('never alerts for a prompt that fell back unheld — no deck means no card to answer', async () => {
-    const sendPush = vi.fn<(sub: unknown, payload: string) => Promise<void>>(() => Promise.resolve())
-    const { app } = buildApp({ alerts: { sendPush } })
-    await app.request('/api/push/subscriptions', {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${DECK_TOKEN}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        endpoint: 'https://push.example.com/sub/1',
-        keys: { p256dh: 'p256dh-key', auth: 'auth-key' },
-      }),
-    })
-
-    await postPermission(app)
-
-    expect(sendPush).not.toHaveBeenCalled()
   })
 
   it('publishes permission-resolved with outcome ask when the silence fallback answers', async () => {

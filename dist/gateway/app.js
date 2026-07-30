@@ -7,7 +7,6 @@ import { classifyBash } from "./bash-classifier.js";
 import { registerMintRoutes } from "./mint-routes.js";
 import { registerPermissionRoutes } from "./permission-routes.js";
 import { DEFAULT_QUESTION_TIMEOUT_MS, registerQuestionRoutes } from "./question-routes.js";
-import { createPushRegistry } from "./push-registry.js";
 import { loadBrandAssets, loadDeckReducerJs, loadPwaHtml, loadServiceWorkerJs } from "./static.js";
 import { clampDetail, extractToolDetail } from "./tool-detail.js";
 import { createWorkspaceRuntime } from "./workspace-runtime.js";
@@ -26,31 +25,6 @@ function parseLastEventId(header) {
         return Infinity;
     const id = Number(header);
     return Number.isSafeInteger(id) && id >= 0 ? id : Infinity;
-}
-/** Push service endpoints are always https; anything else is an SSRF target. */
-function isHttpsUrl(value) {
-    try {
-        return new URL(value).protocol === 'https:';
-    }
-    catch {
-        return false;
-    }
-}
-function parsePushSubscription(body) {
-    if (typeof body !== 'object' || body === null)
-        return undefined;
-    const record = body;
-    if (typeof record.endpoint !== 'string' || !isHttpsUrl(record.endpoint))
-        return undefined;
-    if (typeof record.keys !== 'object' || record.keys === null)
-        return undefined;
-    const keys = record.keys;
-    if (typeof keys.p256dh !== 'string' || keys.p256dh === '')
-        return undefined;
-    if (typeof keys.auth !== 'string' || keys.auth === '')
-        return undefined;
-    // Browsers attach extras (expirationTime); only what web-push needs is kept.
-    return { endpoint: record.endpoint, keys: { p256dh: keys.p256dh, auth: keys.auth } };
 }
 function parseHookPayload(body) {
     if (typeof body !== 'object' || body === null)
@@ -91,8 +65,6 @@ export function createApp(config) {
     const app = new Hono();
     const alertThresholdMs = config.alerts?.thresholdMs ?? DEFAULT_ALERT_THRESHOLD_MS;
     const questionTimeoutMs = config.questionTimeoutMs ?? DEFAULT_QUESTION_TIMEOUT_MS;
-    const sendPush = config.alerts?.sendPush;
-    const pushRegistry = sendPush === undefined ? undefined : createPushRegistry(sendPush);
     // The isolation registry: one runtime per workspace, built on first touch and
     // cached. Each runtime owns its event ring buffer, pause bit, held-prompt
     // stores, and deck list — nothing here is shared across the boundary, so a
@@ -104,12 +76,10 @@ export function createApp(config) {
         if (runtime === undefined) {
             runtime = createWorkspaceRuntime({
                 ...(config.now ? { now: config.now } : {}),
-                alertThresholdMs,
                 ...(config.permissionTimeoutMs !== undefined
                     ? { permissionTimeoutMs: config.permissionTimeoutMs }
                     : {}),
                 questionTimeoutMs,
-                pushRegistry,
             });
             runtimes.set(workspaceId, runtime);
         }
@@ -184,27 +154,10 @@ export function createApp(config) {
     });
     app.get('/api/deck-config', requireWorkspace('deck', workspaceStore), (c) => c.json({
         alertThresholdMs,
-        vapidPublicKey: config.alerts?.vapidPublicKey ?? null,
         // A hard reload starts from initialDeckState (unpaused) and gets no SSE
         // replay without a Last-Event-ID; deck-config is where it learns the mode.
         paused: runtimeFor(c.get('workspaceId')).pauseState.isPaused(),
     }));
-    app.post('/api/push/subscriptions', requireWorkspace('deck', workspaceStore), async (c) => {
-        let body;
-        try {
-            body = await c.req.json();
-        }
-        catch {
-            return c.json({ error: 'body must be JSON' }, 400);
-        }
-        const subscription = parsePushSubscription(body);
-        if (subscription === undefined) {
-            return c.json({ error: 'expected a Web Push subscription with endpoint and keys.p256dh/keys.auth' }, 400);
-        }
-        // The deck re-registers on every connect — registration is idempotent.
-        pushRegistry?.register(subscription);
-        return c.json({ ok: true }, 201);
-    });
     const maxStreamClients = config.maxStreamClients ?? DEFAULT_MAX_STREAM_CLIENTS;
     // D3/D4/D5: a permission prompt is held only while a deck stream is open to
     // render it and interception is on — otherwise holding just delays the
@@ -213,7 +166,6 @@ export function createApp(config) {
     registerPermissionRoutes(app, {
         store: workspaceStore,
         runtimeFor,
-        pushRegistry,
     });
     // The AskUserQuestion hack shares the permission gate's fallback policy
     // (D3/D4) but not its timeout — questions hold for 60s, not 540s. The route

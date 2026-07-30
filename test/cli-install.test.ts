@@ -45,7 +45,7 @@ describe('slopdeck install — local path', () => {
     expect(qrRenders).toEqual(['http://192.168.1.42:8484/#deck-token=deck-key-1'])
   })
 
-  it('surfaces the in-page-alerts-only tradeoff for local', async () => {
+  it('promises no notifications for local — with push gone, the choice is reachability only (#57)', async () => {
     const { deps, said } = harness({
       answers: { choose: 'local', ask: 'http://localhost:8484' },
       lanIp: '192.168.1.42',
@@ -53,9 +53,12 @@ describe('slopdeck install — local path', () => {
 
     await install(deps, {})
 
+    // Local and hosted once differed on alert channel; they no longer do, so
+    // the install must not advertise a locked-screen channel that is gone.
     const screen = said.join('\n').toLowerCase()
-    expect(screen).toContain('in-page alerts')
-    expect(screen).toContain('hosted')
+    expect(screen).not.toContain('locked-screen')
+    expect(screen).not.toContain('notification')
+    expect(screen).not.toContain('push')
   })
 
   it('aborts without writing when no LAN IP can be detected', async () => {

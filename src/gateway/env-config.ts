@@ -1,16 +1,17 @@
 import { DEFAULT_ALERT_THRESHOLD_MS } from '../pwa/deck-reducer.js'
 import { DEFAULT_QUESTION_TIMEOUT_MS } from './question-routes.ts'
 
-export type VapidConfig = {
-  readonly publicKey: string
-  readonly privateKey: string
-  readonly subject: string
-}
-
 export type HostedMintConfig = {
   readonly rateLimit: { readonly max: number; readonly windowMs: number }
   /** Inactivity window after which an unclaimed anonymous workspace is swept. */
   readonly ephemeralTtlMs: number
+  /**
+   * Global ceiling on live workspaces. Beyond it the public mint endpoint
+   * returns 503 instead of letting a traffic spike exhaust the host. Always
+   * present while hosted mint is on — an operator who sets nothing else still
+   * gets the protection.
+   */
+  readonly maxWorkspaces: number
 }
 
 export type GatewayConfig = {
@@ -24,8 +25,6 @@ export type GatewayConfig = {
   readonly port: number
   readonly alertThresholdMs: number
   readonly questionTimeoutMs: number
-  /** Absent → Web Push disabled; in-page alerts are unaffected. */
-  readonly vapid: VapidConfig | undefined
   /** Absent → hosted (public) mint disabled; only local mint and any seeded workspace. */
   readonly hostedMint: HostedMintConfig | undefined
   /** The ungated `/api/mint/local` route; off unless the local install opts in. */
@@ -42,6 +41,12 @@ export type GatewayConfig = {
 const DEFAULT_MINT_RATE_MAX = 10
 const DEFAULT_MINT_RATE_WINDOW_MS = 60_000
 const DEFAULT_EPHEMERAL_TTL_MS = 7 * 24 * 60 * 60 * 1000
+/**
+ * Comfortably above any plausible honest load for a single hosted gateway, and
+ * far below what would exhaust its memory — the ceiling is a backstop against a
+ * spike, not a product limit an ordinary user should ever meet.
+ */
+const DEFAULT_MAX_WORKSPACES = 1_000
 
 /** Present hosted-mint config only when explicitly opted in; else undefined. */
 function loadHostedMint(env: Record<string, string | undefined>): HostedMintConfig | undefined {
@@ -53,18 +58,11 @@ function loadHostedMint(env: Record<string, string | undefined>): HostedMintConf
       windowMs: loadMillisVar(env, 'SLOPDECK_MINT_RATE_WINDOW_MS', DEFAULT_MINT_RATE_WINDOW_MS),
     },
     ephemeralTtlMs: loadMillisVar(env, 'SLOPDECK_EPHEMERAL_TTL_MS', DEFAULT_EPHEMERAL_TTL_MS),
+    maxWorkspaces: loadCountVar(env, 'SLOPDECK_MAX_WORKSPACES', DEFAULT_MAX_WORKSPACES),
   }
 }
 
 const DEFAULT_PORT = 8484
-
-function requireVar(env: Record<string, string | undefined>, name: string): string {
-  const value = env[name]
-  if (value === undefined || value === '') {
-    throw new Error(`missing required environment variable ${name}`)
-  }
-  return value
-}
 
 function loadMillisVar(
   env: Record<string, string | undefined>,
@@ -80,24 +78,19 @@ function loadMillisVar(
   return millis
 }
 
-/** All-or-nothing: a partial trio is a misconfiguration, not "push disabled". */
-function loadVapid(env: Record<string, string | undefined>): VapidConfig | undefined {
-  const names = [
-    'SLOPDECK_VAPID_PUBLIC_KEY',
-    'SLOPDECK_VAPID_PRIVATE_KEY',
-    'SLOPDECK_VAPID_SUBJECT',
-  ] as const
-  const present = names.filter((name) => env[name] !== undefined && env[name] !== '')
-  if (present.length === 0) return undefined
-  if (present.length < names.length) {
-    const missing = names.filter((name) => !present.includes(name))
-    throw new Error(`incomplete VAPID configuration — missing ${missing.join(', ')}`)
+/** A positive whole count — same shape as `loadMillisVar`, but not a duration. */
+function loadCountVar(
+  env: Record<string, string | undefined>,
+  name: string,
+  fallback: number,
+): number {
+  const raw = env[name]
+  if (raw === undefined || raw === '') return fallback
+  const count = Number(raw)
+  if (!Number.isSafeInteger(count) || count < 1) {
+    throw new Error(`${name} must be a positive integer, got ${raw}`)
   }
-  return {
-    publicKey: requireVar(env, 'SLOPDECK_VAPID_PUBLIC_KEY'),
-    privateKey: requireVar(env, 'SLOPDECK_VAPID_PRIVATE_KEY'),
-    subject: requireVar(env, 'SLOPDECK_VAPID_SUBJECT'),
-  }
+  return count
 }
 
 export function loadConfigFromEnv(env: Record<string, string | undefined>): GatewayConfig {
@@ -134,7 +127,6 @@ export function loadConfigFromEnv(env: Record<string, string | undefined>): Gate
     port,
     alertThresholdMs: loadMillisVar(env, 'SLOPDECK_ALERT_THRESHOLD_MS', DEFAULT_ALERT_THRESHOLD_MS),
     questionTimeoutMs: loadMillisVar(env, 'SLOPDECK_QUESTION_TIMEOUT_MS', DEFAULT_QUESTION_TIMEOUT_MS),
-    vapid: loadVapid(env),
     hostedMint: loadHostedMint(env),
     localMint: env.SLOPDECK_LOCAL_MINT === '1' || env.SLOPDECK_LOCAL_MINT === 'true',
     dbPath: env.SLOPDECK_DB_PATH === undefined || env.SLOPDECK_DB_PATH === '' ? undefined : env.SLOPDECK_DB_PATH,

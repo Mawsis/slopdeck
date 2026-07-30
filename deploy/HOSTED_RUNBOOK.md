@@ -28,6 +28,13 @@ your shared Traefik differs):
 | `SLOPDECK_TRAEFIK_CERTRESOLVER` | `letsencrypt` |
 | `SLOPDECK_MINT_RATE_MAX` | `10` |
 | `SLOPDECK_MINT_RATE_WINDOW_MS` | `60000` |
+| `SLOPDECK_MAX_WORKSPACES` | `1000` |
+
+`SLOPDECK_MAX_WORKSPACES` is the global ceiling on live workspaces. The rate
+limit bounds one caller's speed; the ceiling bounds the total, so a spike spread
+across many IPs cannot exhaust the host. At the ceiling, `POST /api/mint/hosted`
+returns **503** — distinct from the per-IP **429** — and the idle sweep frees
+seats as abandoned workspaces expire.
 
 ---
 

@@ -37,6 +37,14 @@ export type WorkspaceStore = {
   /** Re-inscribe by workspace id (the caller already authenticated the key). */
   rotateWorkspaceById(workspaceId: string): { hookKey: string; deckKey: string }
   touch(workspaceId: string): void
+  /**
+   * How many workspaces are live right now — the quantity a global ceiling is a
+   * ceiling on. Counts distinct workspaces, not key rows (a workspace holds a
+   * hook row and a deck row). Read from the store rather than a counter so a
+   * sweep frees capacity by construction: whatever `deleteExpired` removes stops
+   * being counted here on the very next call.
+   */
+  countWorkspaces(): number
   /** The distinct workspace ids last seen strictly before `before` (would be swept). */
   expiredIds(before: number): string[]
   /** Removes workspaces last seen strictly before `before`; returns the count. */
@@ -91,6 +99,9 @@ export function createWorkspaceStore(options: WorkspaceStoreOptions = {}): Works
   )
   const updateSeen = db.prepare(
     'UPDATE workspaces SET last_seen = ? WHERE workspace_id = ?',
+  )
+  const countAllWorkspaces = db.prepare(
+    'SELECT COUNT(DISTINCT workspace_id) AS n FROM workspaces',
   )
   const countStaleWorkspaces = db.prepare(
     'SELECT COUNT(DISTINCT workspace_id) AS n FROM workspaces WHERE last_seen < ?',
@@ -188,6 +199,11 @@ export function createWorkspaceStore(options: WorkspaceStoreOptions = {}): Works
       // Feeds the ephemeral-expiry decision with real activity data. A miss on
       // an unknown id updates zero rows — a harmless no-op, not an error.
       updateSeen.run(now(), workspaceId)
+    },
+
+    countWorkspaces() {
+      const { n } = countAllWorkspaces.get() as { n: number }
+      return Number(n)
     },
 
     expiredIds(before) {

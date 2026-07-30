@@ -9,12 +9,7 @@ services:
       # working as one pre-seeded workspace. The mps override runs token-free.
       SLOPDECK_HOOK_TOKEN: ${SLOPDECK_HOOK_TOKEN:-}
       SLOPDECK_DECK_TOKEN: ${SLOPDECK_DECK_TOKEN:-}
-      # Optional: locked-screen completion alerts via Web Push. Generate the
-      # key pair with `npx web-push generate-vapid-keys`; all three or none.
-      SLOPDECK_VAPID_PUBLIC_KEY: ${SLOPDECK_VAPID_PUBLIC_KEY:-}
-      SLOPDECK_VAPID_PRIVATE_KEY: ${SLOPDECK_VAPID_PRIVATE_KEY:-}
-      SLOPDECK_VAPID_SUBJECT: ${SLOPDECK_VAPID_SUBJECT:-}
-      # Optional: turns shorter than this stay silent (default 45000).
+      # Optional: turns shorter than this stay silent (default 10000).
       SLOPDECK_ALERT_THRESHOLD_MS: ${SLOPDECK_ALERT_THRESHOLD_MS:-}
       SLOPDECK_QUESTION_TIMEOUT_MS: ${SLOPDECK_QUESTION_TIMEOUT_MS:-}
     expose:

@@ -129,12 +129,26 @@ export function runningCountBadge(state) {
   return count > 0 ? `×${count}` : ''
 }
 
-/** D11: short conversational turns stay silent — only real work alerts. */
-export const DEFAULT_ALERT_THRESHOLD_MS = 45_000
+/**
+ * D11: short conversational turns stay silent — only real work alerts.
+ *
+ * Calibrated at 45s while an alert could fire an OS notification; #57 removed
+ * that channel, leaving only a flash on a screen you are already watching. An
+ * alert now costs nothing, so the bar is "did real work happen" rather than
+ * "is this worth interrupting for" — a deck inert through most turns suppresses
+ * exactly the liveliness it exists to show. Tuned by feel; override per deploy
+ * with `SLOPDECK_ALERT_THRESHOLD_MS`.
+ */
+export const DEFAULT_ALERT_THRESHOLD_MS = 10_000
 
 // A stop older than this at receipt is history, not news: a reloading deck
 // replays the whole ring buffer, and re-pinging an already-delivered alert
 // would be a lie. Wide enough to cover a few EventSource retry cycles.
+//
+// Equal to the alert threshold above only by coincidence since #61 — this one
+// measures a stop's age at receipt, that one a turn's duration. Two knobs on
+// unrelated inputs: aliasing them would read as tidy today and silently widen
+// this window the next time the threshold is tuned by feel. Keep it a literal.
 export const MAX_ALERT_AGE_MS = 10_000
 
 /**
@@ -520,6 +534,298 @@ export function draftAnswers(questions, draft) {
 export function queueBadge(prompts) {
   const waiting = prompts.length - 1
   return waiting > 0 ? `+${waiting} QUEUED` : ''
+}
+
+/**
+ * @typedef {{ choice: string, selected: boolean }} CardOption one tappable
+ *   choice on a question card, and whether the draft currently holds it.
+ * @typedef {{ label: string, disabled: boolean }} CardConfirm the multiSelect
+ *   commit button — a set of taps is not an answer until it is confirmed.
+ * @typedef {{ visible: boolean, hold: boolean,
+ *   promptId: string | null, kind: 'permission' | 'question' | null,
+ *   cardChanged: boolean, draftValid: boolean, heading: string,
+ *   project: string, sessionTag: string,
+ *   queueBadge: string, payload: string | null,
+ *   showActions: boolean, options: readonly CardOption[],
+ *   confirm: CardConfirm | null, risk: 'high' | 'routine',
+ *   questions: readonly QuestionSpec[], disconnected: boolean,
+ *   notice: string }} CardRender the whole card as data. `notice` is the card's
+ *   own user-visible line about D14's unreachable Gateway — carried as a string
+ *   rather than left to the renderer, so no label is composed in the DOM.
+ *   Attribution crosses as two fields rather than one composed line, because the
+ *   two halves are not equally load-bearing: the Deck renders one Session large
+ *   but a held prompt may come from another, so `project` answers "which project
+ *   is asking me?" and is sized to be read at a glance, while `sessionTag` only
+ *   tells two Sessions in one project apart and stays subordinate. Splitting
+ *   them here rather than in the DOM keeps the join — and the separator that
+ *   would come with it — out of the renderer. `sessionTag` is empty when the
+ *   prompt carries no session id; both are whole, since truncating a long
+ *   project name is a layout concern the projection has no viewport to judge.
+ *   The raw PendingPrompt is deliberately absent: a renderer that could reach
+ *   back into it would be free to re-derive the decision this replaces. Only
+ *   `questions` crosses, because answering feeds them to the draft reducer.
+ */
+/** An empty takeover: nothing held, so nothing to show and nothing to carry.
+ * @type {CardRender} */
+const EMPTY_CARD_RENDER = Object.freeze({
+  visible: false,
+  hold: false,
+  promptId: null,
+  kind: null,
+  // No card is shown, so no hold and no draft can belong to one — a carried
+  // charge or half-answered set must never look current against nothing.
+  cardChanged: false,
+  draftValid: false,
+  heading: '',
+  project: '',
+  sessionTag: '',
+  queueBadge: '',
+  payload: null,
+  showActions: false,
+  options: Object.freeze([]),
+  confirm: null,
+  risk: /** @type {const} */ ('routine'),
+  questions: Object.freeze([]),
+  // No card is up, so there is nothing for an unreachable Gateway to disclaim —
+  // D14's deck chrome is the whole story once the takeover is hidden.
+  disconnected: false,
+  notice: '',
+})
+
+/** How much of a session id the session tag shows — enough to tell two prompts
+ * from one project apart without spending the line on an opaque uuid. */
+const SESSION_TAG_LENGTH = 8
+
+/** D14: gray reads as "gateway disconnected" everywhere on the deck, but the
+ * chrome carrying it sits *behind* the full-screen takeover — so a card that
+ * did not disclaim this itself would look ordinary while being unanswerable. */
+const DISCONNECTED_NOTICE = 'GATEWAY UNREACHABLE — RECONNECTING'
+
+/**
+ * The whole Held Prompt card as one decision: what the D16 takeover displays,
+ * and whether the in-progress draft still belongs to the card being displayed.
+ *
+ * The visible card is always the head of the FIFO queue, so the terminal
+ * blocked longest is answered first. Three properties are load-bearing beyond
+ * the display strings:
+ *
+ * - `cardChanged` — the visible prompt is not the one already shown, so the
+ *   renderer resets the draft, cancels a hold begun on the previous card, and
+ *   buzzes. Computed here rather than in the DOM so it is pinnable.
+ * - `draftValid` — the draft was composed against *this* card. False against a
+ *   permission card (a question draft can never answer one) and false whenever
+ *   the head has moved, so an answer computed for one prompt is never applied
+ *   to another.
+ * - `hold` — the draft is spent (every question answered, or a stale step past
+ *   the end of the list) while the answer's POST is in flight. The card stays
+ *   visible and carries no fresh content, so the renderer keeps its last frame
+ *   instead of painting an empty one. A permission card never holds: it has no
+ *   draft to exhaust.
+ * - `disconnected` — D14: the Gateway carrying this card's answer is
+ *   unreachable, so a committing decision cannot land. The card keeps its
+ *   content — an unreachable Gateway is not a settled prompt, and the terminal
+ *   is still blocked — but says so through `notice`. What may still be sent is
+ *   `sendable`'s call, not this one.
+ *
+ * @param {readonly PendingPrompt[]} prompts the pending queue, oldest first
+ * @param {QuestionDraft} draft the in-progress answering draft
+ * @param {string | null} shownPromptId the prompt the card currently displays
+ * @param {{ connected?: boolean }} [connection] the Gateway stream's state,
+ *   defaulting to up — a card is answerable unless the deck says otherwise.
+ *   Mirrors deckView, which takes the same flag for the same reason.
+ * @returns {CardRender}
+ */
+export function cardRender(prompts, draft, shownPromptId, { connected = true } = {}) {
+  const card = prompts[0]
+  if (card === undefined) return EMPTY_CARD_RENDER
+
+  const cardChanged = card.promptId !== shownPromptId
+  // D14: a visible card owns the whole screen, so it carries its own account of
+  // an unreachable Gateway — the deck chrome that would otherwise say so is
+  // behind it. The notice rides alongside the flag rather than being rebuilt by
+  // the renderer, so the string stays the module's word like every other label.
+  const disconnected = !connected
+  const notice = disconnected ? DISCONNECTED_NOTICE : ''
+  // The project name is the card's own answer to "which project is asking me?"
+  // — the Deck renders one Session large, but this prompt may have come from
+  // another, so the card cannot lean on the chrome behind it. The session tag
+  // rides alongside for the rarer case of two Sessions in one project.
+  const sessionTag = card.sessionId === '' ? '' : card.sessionId.slice(0, SESSION_TAG_LENGTH)
+  const base = {
+    visible: true,
+    promptId: card.promptId,
+    cardChanged,
+    project: card.title,
+    sessionTag,
+    queueBadge: queueBadge(prompts),
+    disconnected,
+    notice,
+  }
+
+  if (card.kind === 'permission') {
+    return {
+      ...base,
+      hold: false,
+      kind: /** @type {const} */ ('permission'),
+      // A question draft can never answer a permission card, whatever step it
+      // is on — the Allow/Deny rail is the only way this one settles.
+      draftValid: false,
+      heading: `▲ ${card.tool}`,
+      // Command text is untrusted input; it is carried as data and only ever
+      // reaches the DOM through textContent.
+      payload: card.detail,
+      // D15: a permission settles through the Allow/Deny rail, and the tier
+      // rides along so the hold can scale to it (allowHoldMs).
+      showActions: true,
+      options: Object.freeze([]),
+      confirm: null,
+      risk: card.risk,
+      // A permission card holds no questions — nothing here feeds the draft.
+      questions: Object.freeze([]),
+    }
+  }
+
+  // A draft belongs to the card it was composed against, and only that one.
+  const draftValid = !cardChanged
+  // reducePrompts normalizes every card it builds, but this is an exported
+  // boundary — a card from anywhere else is not trusted to carry a real list.
+  const questions = Array.isArray(card.questions) ? card.questions : []
+  const spec = questions[draft.step]
+  const questionBase = {
+    ...base,
+    kind: /** @type {const} */ ('question'),
+    draftValid,
+    heading: '? QUESTION',
+    // D3's AskUserQuestion card: answering is a single tap because nothing
+    // destructive rides on it, so the D15 hold-to-Allow rail is replaced by
+    // the choice list rather than shown alongside it.
+    showActions: false,
+    risk: /** @type {const} */ ('routine'),
+    // The normalized list, carried so answering never re-reads the raw card.
+    questions,
+  }
+
+  if (spec === undefined) {
+    // Exhausted (or a stale step past the end): hold the last frame. Null
+    // payload and no options is what tells the renderer to paint nothing —
+    // an event landing mid-POST must not blank a card that is still up.
+    return {
+      ...questionBase,
+      hold: true,
+      payload: null,
+      options: Object.freeze([]),
+      confirm: null,
+    }
+  }
+
+  // Multi-question calls carry a step counter so the answerer knows more
+  // remain; a single question needs no such preamble.
+  const progress = questions.length > 1 ? `(${draft.step + 1}/${questions.length}) ` : ''
+  const label = spec.header ? `${spec.header} — ${spec.question}` : spec.question
+  return {
+    ...questionBase,
+    hold: false,
+    payload: `${progress}${label}`,
+    options: Object.freeze(
+      (Array.isArray(spec.options) ? spec.options : []).map(
+        /** @param {string} choice */ (choice) => ({
+          // Only a multiSelect step shows a set in progress; a single-select
+          // tap commits immediately, so nothing is pressed-but-uncommitted.
+          choice,
+          selected: spec.multiSelect && draft.selected.includes(choice),
+        }),
+      ),
+    ),
+    confirm: spec.multiSelect
+      ? {
+          label: draft.selected.length > 0 ? `CONFIRM (${draft.selected.length})` : 'CONFIRM',
+          disabled: draft.selected.length === 0,
+        }
+      : null,
+  }
+}
+
+/**
+ * Which prompt an answer may be sent against — or null when it may not be sent
+ * at all. The composing surface (the option buttons, the Allow hold) names the
+ * card it was composed against; this checks that the card is still the one the
+ * projection would answer, and hands back the id to post to.
+ *
+ * The defect this closes: the buttons close over the card as it was at render
+ * time while the POST read the *live* head of the queue, so an answer computed
+ * for prompt A could be sent against prompt B's id. Binding the answer to its
+ * own prompt makes a stale answer discardable client-side instead.
+ *
+ * Two guards, both load-bearing:
+ *
+ * - the visible card must be the one the answer was composed against, so a head
+ *   that moved between render and tap discards rather than misapplies;
+ * - the card must be answerable by *this* surface — a question draft can never
+ *   settle a permission card, and the Allow/Deny rail can never answer a
+ *   question. `draftValid` already carries the first direction; the rail checks
+ *   the kind directly, since it composes no draft to invalidate.
+ *
+ * Connection state is deliberately *not* a guard here. A down Gateway is not a
+ * reason to discard a decision — it is a reason not to send one yet, and the
+ * two are different outcomes for the finger. `sendable` below is where that
+ * lives, so an escape to the terminal stays possible while the link is down.
+ *
+ * @param {CardRender} render the projection taken at send time
+ * @param {string} composedAgainst the promptId the answer was composed against
+ * @param {{ rail?: boolean }} [options] `rail` for an Allow/Deny decision,
+ *   which carries no draft; omitted for a question answer.
+ * @returns {string | null} the promptId to post against, or null to discard
+ */
+export function answerTarget(render, composedAgainst, { rail = false } = {}) {
+  if (render.promptId === null || render.promptId !== composedAgainst) return null
+  if (rail) return render.kind === 'permission' ? render.promptId : null
+  return render.draftValid ? render.promptId : null
+}
+
+/**
+ * Whether a decision may be sent to the Gateway right now, and if not, why.
+ *
+ * D4: a Held Prompt always resolves, and falling back to the terminal is a
+ * normal outcome — never an error and never an auto-deny. So a down Gateway
+ * blocks the decisions that *commit* something (allow, deny, an answer set)
+ * but never the escape hatch: `ask` hands the prompt back to the terminal,
+ * which is exactly what a disconnected answerer needs and the one thing they
+ * must not be trapped out of. Its POST may well fail; the Gateway's own
+ * timeout then falls the prompt back anyway, which is the same outcome.
+ *
+ * `blocked` is what the renderer answers the finger with — a refusal the user
+ * can see, rather than a tap that disappears into a dead socket.
+ *
+ * @param {CardRender} render the projection taken at send time
+ * @param {string} action the decision being sent: 'allow', 'deny', 'ask', or
+ *   'answer' for a composed question answer set
+ * @returns {boolean} whether the decision may be posted now
+ */
+export function sendable(render, action) {
+  // The terminal escape is always available — that is what makes it an escape.
+  if (action === 'ask') return true
+  return !render.disconnected
+}
+
+/**
+ * Whether a completed round trip actually settled the card, and so may clear it
+ * locally. Only two answers are a settlement: the gateway took the decision
+ * (2xx), or it says the prompt is already resolved (404) — both mean it is no
+ * longer held.
+ *
+ * Everything else — above all the 400 the gateway returns for an answer set
+ * that does not match the held questions — leaves the prompt open on the
+ * Gateway. Treating those as settled is what made a card vanish from the Deck
+ * while the terminal stayed blocked; leaving the card live lets the Deck
+ * correct itself from the stream instead.
+ *
+ * @param {number | undefined} status the HTTP status of the completed round trip
+ * @returns {boolean}
+ */
+export function settlesCard(status) {
+  if (typeof status !== 'number' || !Number.isFinite(status)) return false
+  if (status === 404) return true
+  return status >= 200 && status < 300
 }
 
 /** D15: long enough to stop a brush, short enough not to punish every allow. */
