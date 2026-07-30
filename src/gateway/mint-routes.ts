@@ -18,6 +18,20 @@ export type MintConfig = {
   readonly local?: boolean
   /** Absent → hosted mint disabled; the endpoint 404s. */
   readonly hostedRateLimit?: HostedRateLimit
+  /**
+   * Global ceiling on live workspaces, enforced on hosted mint only (D1, #60).
+   *
+   * The per-IP rate limit bounds one caller's *speed* but nothing bounds the
+   * total: a spike spread across many IPs mints without limit, and each live
+   * workspace holds an in-memory runtime. At the ceiling, minting is refused
+   * with 503 rather than letting the host degrade for the workspaces it already
+   * serves. Absent → unbounded (the local/self-hosted default).
+   *
+   * Local mint is deliberately NOT gated: its trust boundary is localhost, and
+   * capping it would break `install --local` on a self-hosted box that
+   * legitimately holds many workspaces.
+   */
+  readonly maxWorkspaces?: number
 }
 
 export type MintRoutesConfig = {
@@ -84,9 +98,20 @@ export function registerMintRoutes(app: Hono<AppEnv>, config: MintRoutesConfig):
       ...(config.now ? { now: config.now } : {}),
     })
 
+    const maxWorkspaces = config.mint?.maxWorkspaces
+
     app.post('/api/mint/hosted', (c) => {
+      // Per-IP first: a caller already over its own limit learns *that*, so the
+      // ceiling can never launder a rate-limited request into a 503.
       if (!limiter.take(clientIp(c))) {
         return c.json({ error: 'rate limit exceeded — try again later' }, 429)
+      }
+      // Counted at each request rather than tracked incrementally, so the idle
+      // sweep frees capacity without having to report back to a counter here.
+      if (maxWorkspaces !== undefined && store.countWorkspaces() >= maxWorkspaces) {
+        // 503, distinct from the 429 above: this is the gateway being full, not
+        // this caller being too fast. Retrying from another IP will not help.
+        return c.json({ error: 'gateway at workspace capacity — try again later' }, 503)
       }
       const workspace = store.createWorkspace()
       return c.json(workspace, 201)

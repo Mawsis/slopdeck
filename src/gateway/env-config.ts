@@ -5,6 +5,13 @@ export type HostedMintConfig = {
   readonly rateLimit: { readonly max: number; readonly windowMs: number }
   /** Inactivity window after which an unclaimed anonymous workspace is swept. */
   readonly ephemeralTtlMs: number
+  /**
+   * Global ceiling on live workspaces. Beyond it the public mint endpoint
+   * returns 503 instead of letting a traffic spike exhaust the host. Always
+   * present while hosted mint is on — an operator who sets nothing else still
+   * gets the protection.
+   */
+  readonly maxWorkspaces: number
 }
 
 export type GatewayConfig = {
@@ -34,6 +41,12 @@ export type GatewayConfig = {
 const DEFAULT_MINT_RATE_MAX = 10
 const DEFAULT_MINT_RATE_WINDOW_MS = 60_000
 const DEFAULT_EPHEMERAL_TTL_MS = 7 * 24 * 60 * 60 * 1000
+/**
+ * Comfortably above any plausible honest load for a single hosted gateway, and
+ * far below what would exhaust its memory — the ceiling is a backstop against a
+ * spike, not a product limit an ordinary user should ever meet.
+ */
+const DEFAULT_MAX_WORKSPACES = 1_000
 
 /** Present hosted-mint config only when explicitly opted in; else undefined. */
 function loadHostedMint(env: Record<string, string | undefined>): HostedMintConfig | undefined {
@@ -45,6 +58,7 @@ function loadHostedMint(env: Record<string, string | undefined>): HostedMintConf
       windowMs: loadMillisVar(env, 'SLOPDECK_MINT_RATE_WINDOW_MS', DEFAULT_MINT_RATE_WINDOW_MS),
     },
     ephemeralTtlMs: loadMillisVar(env, 'SLOPDECK_EPHEMERAL_TTL_MS', DEFAULT_EPHEMERAL_TTL_MS),
+    maxWorkspaces: loadCountVar(env, 'SLOPDECK_MAX_WORKSPACES', DEFAULT_MAX_WORKSPACES),
   }
 }
 
@@ -62,6 +76,21 @@ function loadMillisVar(
     throw new Error(`${name} must be a positive integer of milliseconds, got ${raw}`)
   }
   return millis
+}
+
+/** A positive whole count — same shape as `loadMillisVar`, but not a duration. */
+function loadCountVar(
+  env: Record<string, string | undefined>,
+  name: string,
+  fallback: number,
+): number {
+  const raw = env[name]
+  if (raw === undefined || raw === '') return fallback
+  const count = Number(raw)
+  if (!Number.isSafeInteger(count) || count < 1) {
+    throw new Error(`${name} must be a positive integer, got ${raw}`)
+  }
+  return count
 }
 
 export function loadConfigFromEnv(env: Record<string, string | undefined>): GatewayConfig {

@@ -103,19 +103,37 @@ describe('env config', () => {
     expect(loadConfigFromEnv({ ...validEnv, SLOPDECK_LOCAL_MINT: '1' }).localMint).toBe(true)
   })
 
-  it('enables hosted mint with an explicit per-IP rate limit and ephemeral TTL', () => {
+  it('enables hosted mint with an explicit per-IP rate limit, ephemeral TTL, and workspace ceiling', () => {
     const config = loadConfigFromEnv({
       ...validEnv,
       SLOPDECK_HOSTED_MINT: '1',
       SLOPDECK_MINT_RATE_MAX: '5',
       SLOPDECK_MINT_RATE_WINDOW_MS: '60000',
       SLOPDECK_EPHEMERAL_TTL_MS: '86400000',
+      SLOPDECK_MAX_WORKSPACES: '250',
     })
 
     expect(config.hostedMint).toEqual({
       rateLimit: { max: 5, windowMs: 60_000 },
       ephemeralTtlMs: 86_400_000,
+      maxWorkspaces: 250,
     })
+  })
+
+  it('defaults the workspace ceiling so a hosted gateway is never unbounded by omission', () => {
+    // The ceiling exists to stop a traffic spike exhausting the host, so the
+    // protection has to be on for an operator who sets no extra variables.
+    const config = loadConfigFromEnv({ ...validEnv, SLOPDECK_HOSTED_MINT: '1' })
+
+    expect(config.hostedMint?.maxWorkspaces).toBe(1_000)
+  })
+
+  it('rejects a malformed workspace ceiling, naming the variable', () => {
+    for (const bad of ['many', '-1', '0', '1.5']) {
+      expect(() =>
+        loadConfigFromEnv({ ...validEnv, SLOPDECK_HOSTED_MINT: '1', SLOPDECK_MAX_WORKSPACES: bad }),
+      ).toThrow(/SLOPDECK_MAX_WORKSPACES/)
+    }
   })
 
   it('ignores stale VAPID vars entirely — the push subsystem is gone (#57)', () => {

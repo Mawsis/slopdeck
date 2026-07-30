@@ -291,3 +291,42 @@ describe('workspace-store: deleteExpired', () => {
     expect(store.authenticate(ws.key)).toBe(ws.workspaceId)
   })
 })
+
+describe('workspace-store: countWorkspaces', () => {
+  it('starts at zero', () => {
+    expect(createWorkspaceStore().countWorkspaces()).toBe(0)
+  })
+
+  it('counts each minted workspace once, not once per key row', () => {
+    const store = createWorkspaceStore()
+
+    // A workspace is two rows (hook + deck) sharing one id. The ceiling is a
+    // ceiling on *workspaces*, so counting rows would halve the real capacity.
+    store.createWorkspace()
+    store.createWorkspace()
+
+    expect(store.countWorkspaces()).toBe(2)
+  })
+
+  it('counts a seeded workspace alongside minted ones', () => {
+    const store = createWorkspaceStore()
+
+    store.seedWorkspace('seeded-hook', 'seeded-deck')
+    store.createWorkspace()
+
+    expect(store.countWorkspaces()).toBe(2)
+  })
+
+  it('falls as the sweep removes workspaces, so expiry frees capacity', () => {
+    let clock = 1_000
+    const store = createWorkspaceStore({ now: () => clock })
+
+    store.createWorkspace() // last_seen = 1_000
+    clock = 9_000
+    store.createWorkspace() // last_seen = 9_000
+
+    expect(store.countWorkspaces()).toBe(2)
+    store.deleteExpired(5_000)
+    expect(store.countWorkspaces()).toBe(1)
+  })
+})

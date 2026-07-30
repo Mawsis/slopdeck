@@ -23,6 +23,9 @@ services:
       SLOPDECK_MINT_RATE_MAX: ${SLOPDECK_MINT_RATE_MAX:-10}
       SLOPDECK_MINT_RATE_WINDOW_MS: ${SLOPDECK_MINT_RATE_WINDOW_MS:-60000}
       SLOPDECK_EPHEMERAL_TTL_MS: ${SLOPDECK_EPHEMERAL_TTL_MS:-604800000}
+      # Global ceiling on live workspaces: past it, mint returns 503 instead of
+      # exhausting the host. The sweep above frees seats as workspaces expire.
+      SLOPDECK_MAX_WORKSPACES: ${SLOPDECK_MAX_WORKSPACES:-1000}
       # Optional: turns shorter than this stay silent (default 10000).
       SLOPDECK_ALERT_THRESHOLD_MS: ${SLOPDECK_ALERT_THRESHOLD_MS:-}
       SLOPDECK_QUESTION_TIMEOUT_MS: ${SLOPDECK_QUESTION_TIMEOUT_MS:-}

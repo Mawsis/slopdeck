@@ -36,6 +36,21 @@ match the documented behavior (see "Spec corrections" below).
 Self-hosted, single-tenant, on the owner's VPS. Docker Compose behind Caddy
 (automatic HTTPS/WSS via Let's Encrypt). No accounts, no pairing flow, no multi-tenant gateway.
 
+> **Amended (#60).** The hosted gateway now carries a **global ceiling on live workspaces**
+> (`SLOPDECK_MAX_WORKSPACES`, default 1000). Hosted mint is a public, unauthenticated
+> workspace factory, and the per-IP rate limit bounds only one caller's *speed* — a spike
+> spread across many IPs mints without limit, and every live workspace holds an in-memory
+> runtime. At the ceiling, minting is refused with **503**, deliberately distinct from the
+> per-IP **429**: one says *this caller is too fast*, the other says *the gateway is full*, and
+> retrying from a different IP will not help the second. The rate limit is checked first, so a
+> flooding caller cannot launder itself into a capacity error. The count is read from the
+> store on each request rather than tracked in a counter, so the existing idle sweep frees
+> capacity by construction. Local mint is **not** gated — its trust boundary is localhost, and
+> capping it would break `install --local` on a self-hosted box that legitimately holds many
+> workspaces. Since #57 removed Web Push, abusive minting can no longer *leak* anything; the
+> residual risk this addresses is self-inflicted resource exhaustion. A shortened
+> unclaimed-workspace TTL was considered and deliberately not built.
+
 ### D2. Session model
 Protocol is session-aware from day one: every event carries `session_id` and a human title
 (cwd basename). The deck UI renders whichever session most recently emitted an event;

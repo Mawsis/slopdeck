@@ -11,17 +11,21 @@ import { createWorkspaceStore } from '../src/gateway/workspace-store.ts'
 
 function mintApp(
   options: {
-    mint?: { local?: boolean; hostedRateLimit?: { max: number; windowMs: number } }
+    mint?: {
+      local?: boolean
+      hostedRateLimit?: { max: number; windowMs: number }
+      maxWorkspaces?: number
+    }
     now?: () => number
   } = {},
 ) {
   const store = createWorkspaceStore(options.now ? { now: options.now } : {})
-  const { app } = createApp({
+  const built = createApp({
     workspaceStore: store,
     ...(options.now ? { now: options.now } : {}),
     ...(options.mint ? { mint: options.mint } : {}),
   })
-  return { app, store }
+  return { app: built.app, store, sweepExpired: built.sweepExpired }
 }
 
 /** A hosted request carries its client IP in x-forwarded-for behind the proxy. */
@@ -206,5 +210,144 @@ describe('mint: hosted (IP-rate-limited)', () => {
     expect(first.status).toBe(201)
     expect(blocked.status).toBe(429)
     expect(afterWindow.status).toBe(201)
+  })
+})
+
+/**
+ * The per-IP rate limit shapes one caller's *speed*; it places no bound on how
+ * many workspaces exist in total, so a spike spread across many IPs still mints
+ * without limit and each live workspace holds an in-memory runtime. The ceiling
+ * is the global bound: at capacity the gateway refuses new work with 503 rather
+ * than degrading for the workspaces it already serves.
+ */
+describe('mint: hosted global workspace ceiling', () => {
+  /** Room to spare on the per-IP limit, so only the ceiling can reject. */
+  const roomyLimit = { max: 100, windowMs: 60_000 }
+
+  it('mints while live workspaces are below the ceiling', async () => {
+    const { app, store } = mintApp({
+      mint: { hostedRateLimit: roomyLimit, maxWorkspaces: 3 },
+    })
+
+    const first = await app.request('/api/mint/hosted', fromIp('203.0.113.1'))
+    const second = await app.request('/api/mint/hosted', fromIp('203.0.113.2'))
+
+    expect(first.status).toBe(201)
+    expect(second.status).toBe(201)
+    expect(store.countWorkspaces()).toBe(2)
+  })
+
+  it('rejects with 503 once the ceiling is reached', async () => {
+    const { app, store } = mintApp({
+      mint: { hostedRateLimit: roomyLimit, maxWorkspaces: 2 },
+    })
+
+    await app.request('/api/mint/hosted', fromIp('203.0.113.1'))
+    await app.request('/api/mint/hosted', fromIp('203.0.113.2'))
+    const atCeiling = await app.request('/api/mint/hosted', fromIp('203.0.113.3'))
+
+    expect(atCeiling.status).toBe(503)
+    // The rejection must not have minted anything — capacity is unchanged.
+    expect(store.countWorkspaces()).toBe(2)
+  })
+
+  it('distinguishes the capacity rejection from the rate-limit rejection', async () => {
+    // Both are "try again later", but they mean different things to the CLI and
+    // to an operator reading logs: 429 is *this caller* going too fast, 503 is
+    // *the gateway* being full. Same status would erase that difference.
+    const { app } = mintApp({ mint: { hostedRateLimit: { max: 1, windowMs: 60_000 }, maxWorkspaces: 1 } })
+
+    await app.request('/api/mint/hosted', fromIp('203.0.113.1'))
+    const rateLimited = await app.request('/api/mint/hosted', fromIp('203.0.113.1'))
+    const atCapacity = await app.request('/api/mint/hosted', fromIp('203.0.113.2'))
+
+    expect(rateLimited.status).toBe(429)
+    expect(atCapacity.status).toBe(503)
+    const rateBody = (await rateLimited.json()) as { error: string }
+    const capacityBody = (await atCapacity.json()) as { error: string }
+    expect(capacityBody.error).not.toBe(rateBody.error)
+    expect(capacityBody.error).toMatch(/capacity/i)
+  })
+
+  it('counts a workspace once, not once per key row — a two-key workspace is one seat', async () => {
+    // Each mint writes a hook row and a deck row. If the ceiling counted rows it
+    // would reject at half the configured capacity.
+    const { app } = mintApp({
+      mint: { hostedRateLimit: roomyLimit, maxWorkspaces: 2 },
+    })
+
+    expect((await app.request('/api/mint/hosted', fromIp('203.0.113.1'))).status).toBe(201)
+    expect((await app.request('/api/mint/hosted', fromIp('203.0.113.2'))).status).toBe(201)
+  })
+
+  it('counts every live workspace against the ceiling, including pre-seeded ones', async () => {
+    // The ceiling protects the host, and a seeded (env-token) workspace consumes
+    // the same runtime resources as a minted one.
+    const store = createWorkspaceStore()
+    store.seedWorkspace('seeded-hook-key', 'seeded-deck-key')
+    const { app } = createApp({
+      workspaceStore: store,
+      mint: { hostedRateLimit: roomyLimit, maxWorkspaces: 1 },
+    })
+
+    const response = await app.request('/api/mint/hosted', fromIp('203.0.113.1'))
+
+    expect(response.status).toBe(503)
+  })
+
+  it('frees capacity when the sweep expires a workspace', async () => {
+    let clock = 1_000
+    const { app, store, sweepExpired } = mintApp({
+      now: () => clock,
+      mint: { hostedRateLimit: roomyLimit, maxWorkspaces: 1 },
+    })
+
+    await app.request('/api/mint/hosted', fromIp('203.0.113.1'))
+    const full = await app.request('/api/mint/hosted', fromIp('203.0.113.2'))
+    expect(full.status).toBe(503)
+    expect(store.countWorkspaces()).toBe(1)
+
+    // The abandoned workspace ages out and is swept; its seat returns. Assert
+    // the count actually falls — otherwise a later 201 could come from the
+    // ceiling never having been enforced rather than from the sweep freeing it.
+    clock = 100_000
+    sweepExpired(50_000)
+    expect(store.countWorkspaces()).toBe(0)
+
+    const afterSweep = await app.request('/api/mint/hosted', fromIp('203.0.113.3'))
+
+    expect(afterSweep.status).toBe(201)
+    expect(store.countWorkspaces()).toBe(1)
+  })
+
+  it('applies the per-IP limit before the ceiling — a flooding IP is still 429 at capacity', async () => {
+    // A caller already over its own limit learns that first; the ceiling is not
+    // a way to launder a rate-limited request into a different rejection.
+    const { app } = mintApp({ mint: { hostedRateLimit: { max: 1, windowMs: 60_000 }, maxWorkspaces: 1 } })
+
+    await app.request('/api/mint/hosted', fromIp('203.0.113.1'))
+    const sameIpAtCapacity = await app.request('/api/mint/hosted', fromIp('203.0.113.1'))
+
+    expect(sameIpAtCapacity.status).toBe(429)
+  })
+
+  it('is unbounded when no ceiling is configured — the limit is opt-in', async () => {
+    const { app } = mintApp({ mint: { hostedRateLimit: roomyLimit } })
+
+    for (let i = 0; i < 5; i++) {
+      expect((await app.request('/api/mint/hosted', fromIp(`203.0.113.${i}`))).status).toBe(201)
+    }
+  })
+
+  it('leaves local mint ungated — localhost is the trust boundary, not a capacity risk', async () => {
+    // The ceiling answers a *public* factory being flooded. Local mint is already
+    // behind localhost, and gating it would break `install --local` on a
+    // self-hosted box that legitimately holds many workspaces.
+    const { app } = mintApp({ mint: { local: true, maxWorkspaces: 1 } })
+
+    await app.request('/api/mint/local', { method: 'POST' })
+    const beyondCeiling = await app.request('/api/mint/local', { method: 'POST' })
+
+    expect(beyondCeiling.status).toBe(201)
   })
 })

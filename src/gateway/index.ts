@@ -27,7 +27,12 @@ const { app, sweepExpired } = createApp({
   questionTimeoutMs: config.questionTimeoutMs,
   mint: {
     local: config.localMint,
-    ...(config.hostedMint !== undefined ? { hostedRateLimit: config.hostedMint.rateLimit } : {}),
+    ...(config.hostedMint !== undefined
+      ? {
+          hostedRateLimit: config.hostedMint.rateLimit,
+          maxWorkspaces: config.hostedMint.maxWorkspaces,
+        }
+      : {}),
   },
 })
 
