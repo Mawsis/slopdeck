@@ -129,12 +129,26 @@ export function runningCountBadge(state) {
   return count > 0 ? `×${count}` : ''
 }
 
-/** D11: short conversational turns stay silent — only real work alerts. */
-export const DEFAULT_ALERT_THRESHOLD_MS = 45_000
+/**
+ * D11: short conversational turns stay silent — only real work alerts.
+ *
+ * Calibrated at 45s while an alert could fire an OS notification; #57 removed
+ * that channel, leaving only a flash on a screen you are already watching. An
+ * alert now costs nothing, so the bar is "did real work happen" rather than
+ * "is this worth interrupting for" — a deck inert through most turns suppresses
+ * exactly the liveliness it exists to show. Tuned by feel; override per deploy
+ * with `SLOPDECK_ALERT_THRESHOLD_MS`.
+ */
+export const DEFAULT_ALERT_THRESHOLD_MS = 10_000
 
 // A stop older than this at receipt is history, not news: a reloading deck
 // replays the whole ring buffer, and re-pinging an already-delivered alert
 // would be a lie. Wide enough to cover a few EventSource retry cycles.
+//
+// Equal to the alert threshold above only by coincidence since #61 — this one
+// measures a stop's age at receipt, that one a turn's duration. Two knobs on
+// unrelated inputs: aliasing them would read as tidy today and silently widen
+// this window the next time the threshold is tuned by feel. Keep it a literal.
 export const MAX_ALERT_AGE_MS = 10_000
 
 /**

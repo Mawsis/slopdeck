@@ -62,8 +62,8 @@ describe('env config', () => {
     )
   })
 
-  it('defaults the alert threshold to 45s and honors an override', () => {
-    expect(loadConfigFromEnv(validEnv).alertThresholdMs).toBe(45_000)
+  it('defaults the alert threshold to 10s and honors an override', () => {
+    expect(loadConfigFromEnv(validEnv).alertThresholdMs).toBe(10_000)
     expect(
       loadConfigFromEnv({ ...validEnv, SLOPDECK_ALERT_THRESHOLD_MS: '90000' }).alertThresholdMs,
     ).toBe(90_000)

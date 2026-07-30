@@ -116,15 +116,21 @@ A leaked deck token cannot forge events; a leaked hook token cannot approve anyt
 ### D11. Alerts
 Context-aware and thresholded:
 - Pending permission prompts **always** alert (they block a session) — by taking over the deck screen.
-- `Stop` alerts fire only when the turn ran ≥ ~45s (configurable) — short chat turns stay silent.
+- `Stop` alerts fire only when the turn ran ≥ ~10s (configurable) — short chat turns stay silent.
 - One channel: the deck itself — in-page boundary flash + vibrate.
 
 > **Amended (#57).** The channel was originally chosen by visibility, with a backgrounded or
 > locked phone receiving a Web Push notification instead. That subsystem is gone: a single
 > process-global registry fanned every workspace's alerts — carrying the originating
 > session's project name — to every paired deck on the gateway. A phone nobody is looking at
-> is now deliberately silent; the deck is an ambient display, not a pager. The threshold and
-> staleness rules below are unchanged.
+> is now deliberately silent; the deck is an ambient display, not a pager. The staleness rule
+> below is unchanged.
+
+> **Amended (#61).** The threshold was 45s, calibrated when crossing it could fire an OS
+> notification and the cost of a false positive was an interruption. With the on-deck flash as
+> the only channel that cost is gone, and 45s left the deck visually inert through most real
+> turns — suppressing the liveliness it exists to show. Lowered to ~10s: still silent on
+> trivial conversational turns, visibly responsive during work. Expected to be tuned by feel.
 
 ### D12. Visual language (source: CCSHARE DESIGN.md + pixel Claude starburst + Clawd ASCII)
 Retro 8-bit / terminal aesthetic adopted wholesale: `#0c0c0c` background, `#FF6B00` primary

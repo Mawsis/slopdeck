@@ -26,7 +26,7 @@ high-impact Bash commands (installs, migrations, docker, pushes, deploys);
 everything else renders as a dim one-liner.
 
 **Completion alerts that stay meaningful.** A `Stop` alerts only when the turn
-ran at least the threshold (45s default, `SLOPDECK_ALERT_THRESHOLD_MS`) —
+ran at least the threshold (10s default, `SLOPDECK_ALERT_THRESHOLD_MS`) —
 short chat turns stay silent. The alert lands on the deck itself: a green
 boundary flash and a vibration tap on the phone you're looking at. There is no
 notification to a phone you aren't — the deck is an ambient display, not a

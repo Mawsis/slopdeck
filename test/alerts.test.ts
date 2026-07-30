@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { completionAlert, initialDeckState, reduceDeck } from '../src/pwa/deck-reducer.js'
+import {
+  completionAlert,
+  DEFAULT_ALERT_THRESHOLD_MS,
+  initialDeckState,
+  reduceDeck,
+} from '../src/pwa/deck-reducer.js'
 import { buildApp, DECK_TOKEN, HOOK_TOKEN } from './helpers.ts'
 
 function post(app: ReturnType<typeof buildApp>['app'], path: string, token: string | undefined, body: unknown) {
@@ -65,7 +70,19 @@ describe('on-deck completion alerts', () => {
   })
 
   it('stays silent for a sub-threshold turn — a short chat turn is not news', () => {
-    expect(alertForTurn(10_000)).toBeNull()
+    expect(alertForTurn(3_000)).toBeNull()
+  })
+
+  /**
+   * #61 lowered the default from 45s to ~10s: with the on-deck flash as the
+   * only channel, an alert costs a glance you were already giving. The value is
+   * expected to be tuned by feel, so pin it exactly — a drift should surface
+   * here as one obvious failure rather than as puzzling churn elsewhere.
+   */
+  it('defaults to a ~10s threshold, silent just under it and firing just past', () => {
+    expect(DEFAULT_ALERT_THRESHOLD_MS).toBe(10_000)
+    expect(alertForTurn(DEFAULT_ALERT_THRESHOLD_MS - 1)).toBeNull()
+    expect(alertForTurn(DEFAULT_ALERT_THRESHOLD_MS + 1)).not.toBeNull()
   })
 
   it('honors a configured threshold', () => {
@@ -137,14 +154,14 @@ describe('deck config endpoint', () => {
     expect(await response.json()).toEqual({ alertThresholdMs: 30_000, paused: false })
   })
 
-  it('defaults the threshold to 45s', async () => {
+  it('defaults the threshold to 10s — the deck reacts to real work, not to trivia', async () => {
     const { app } = buildApp()
 
     const response = await app.request('/api/deck-config', {
       headers: { Authorization: `Bearer ${DECK_TOKEN}` },
     })
 
-    expect(await response.json()).toEqual({ alertThresholdMs: 45_000, paused: false })
+    expect(await response.json()).toEqual({ alertThresholdMs: 10_000, paused: false })
   })
 
   it('is deck-scoped — the hook token is refused', async () => {
