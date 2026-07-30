@@ -2,7 +2,7 @@
   "name": "slopdeck",
   "version": "0.2.3",
   "type": "module",
-  "description": "Ambient phone-as-deck companion + remote permission control for Claude Code",
+  "description": "A Stream Deck for Claude Code — a docked phone as an ambient cockpit, and where permissions are approved",
   "keywords": [
     "claude-code",
     "claude",
